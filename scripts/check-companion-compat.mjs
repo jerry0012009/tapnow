@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
+import { readTapNowSnapshot } from "../utils/tapnow-api.ts";
 
 // Contract fixtures from the public 2026-11 frontend, not authenticated live tests.
 const output = path.resolve("artifacts/private/companion-compat");
@@ -29,6 +30,7 @@ const a = "00000000-0000-4000-8000-000000000001";
 const b = "00000000-0000-4000-8000-000000000002";
 const project = "00000000-0000-4000-8000-000000000003";
 const requests = [];
+const apiMode = { snapshotStatus: 200, snapshotBody: null, relationsStatus: 200, relationsBody: null };
 let sandboxEvidence;
 if (process.env.TAPNOW_VERIFY_SANDBOX) {
   const browserCdp = await context.browser().newBrowserCDPSession();
@@ -159,13 +161,20 @@ try {
   page.on("console", message => {
     if (message.text().startsWith("[TapNow Companion] focus")) focusEvents.push(message.text());
   });
+  await page.addInitScript(() => localStorage.setItem("access_token", "fixture-only"));
   await page.route("https://app.tapnow.ai/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.startsWith("/api/")) {
       requests.push({ method: route.request().method(), path: url.pathname });
       const id = url.pathname.split("/")[5];
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-      await route.fulfill({ json: url.pathname.endsWith("/nodes") ? { data: { relations: {} } } : { code: 0, data: direct ? graph(id) : { canvas: graph(id) } } });
+      const relations = url.pathname.endsWith("/nodes");
+      const authorization = route.request().headers().authorization;
+      assert.equal(authorization, "Bearer fixture-only", "TapNow same-origin snapshot and relations requests retain the page auth header");
+      const status = relations ? apiMode.relationsStatus : apiMode.snapshotStatus;
+      const payload = relations ? apiMode.relationsBody : apiMode.snapshotBody;
+      if (typeof payload === "string") await route.fulfill({ status, body: payload, contentType: "application/json" });
+      else await route.fulfill({ status, json: payload ?? (relations ? { data: { relations: {} } } : { code: 0, data: direct ? graph(id) : { canvas: graph(id) } }) });
     } else await route.fulfill({ contentType: "text/html", body: fixture(url.pathname.startsWith("/p/")) });
   });
   const host = page.locator("#tapnow-dual-companion-host");
@@ -189,6 +198,12 @@ try {
     const data = await open();
     assert.equal(data.canvasId, a);
     assert.equal(data.nodeId, "image-target");
+    assert.equal(data.snapshot.source, "tapnow-api");
+    assert.equal(data.snapshot.nodeCount, 4);
+    assert.equal(data.snapshot.connectionCount, 3);
+    assert.equal(data.incomingConnections.some(connection => connection.source === "text-upstream"), true);
+    assert.equal(data.incomingNodes.find(node => node.id === "text-upstream")?.text, `UPSTREAM-${a}`);
+    assert.match(data.upstreamSummary, new RegExp(`UPSTREAM-${a}`));
     assert.equal(data.prompt, v2 ? "LIVE-V2" : "LIVE-CLASSIC");
     assert.ok(JSON.stringify(data).includes(`UPSTREAM-${a}`));
     assert.ok(!JSON.stringify(data.textMaterials).includes("NEVER-UPSTREAM-PROMPT"));
@@ -222,6 +237,50 @@ try {
       assert.equal(detached.nodeInfo.id, "image-target");
     }
   }
+  const contractSnapshot = { nodes: [{ id: "focused" }, { id: "hidden-upstream", data: { type: "text", text: "HIDDEN-UPSTREAM" } }],
+    connections: [{ id: "hidden-edge", source: "hidden-upstream", target: "focused" }] };
+  const contractRelations = { data: { relations: { focused: { incoming: ["hidden-upstream"], outgoing: [] } } } };
+  for (const status of [401, 403, 404]) {
+    await assert.rejects(readTapNowSnapshot("/snapshot", "/relations", "fixture-token", async () => new Response(JSON.stringify({}), { status })), new RegExp(`HTTP ${status}`));
+  }
+  await assert.rejects(readTapNowSnapshot("/snapshot", "/relations", "fixture-token", async () => new Response("invalid")), /无效 JSON/);
+  for (const relationsFailure of [401, 403, 404, 200]) {
+    const result = await readTapNowSnapshot("/snapshot", "/relations", "fixture-token", async url => {
+      if (url === "/snapshot") return new Response(JSON.stringify({ data: { canvas: contractSnapshot } }));
+      return relationsFailure === 200 ? new Response("invalid") : new Response("{}", { status: relationsFailure });
+    }, "/snapshot", "/relations", "fixture-token");
+    assert.equal(result.snapshot.nodes.length, 2);
+    assert.equal(result.snapshot.connections[0].source, "hidden-upstream");
+    assert.equal(result.snapshot.relations, undefined);
+    assert.ok(result.relationsError);
+  }
+  for (const mode of [
+    { snapshotStatus: 401 }, { snapshotStatus: 403 }, { snapshotStatus: 404 },
+    { snapshotBody: "not-json" }, { relationsStatus: 401 }, { relationsStatus: 403 },
+    { relationsStatus: 404 }, { relationsBody: "not-json" }
+  ]) {
+    Object.assign(apiMode, { snapshotStatus: 200, snapshotBody: null, relationsStatus: 200, relationsBody: null }, mode);
+    await page.goto(`https://app.tapnow.ai/canvas/${a}?classic=1`);
+    await host.waitFor();
+    await page.locator(".react-flow__node[data-id=image-target]").click();
+    const degraded = await open();
+    if (mode.snapshotStatus || mode.snapshotBody) {
+      assert.equal(degraded.snapshot.source, "focused-page-dom");
+      assert.equal(degraded.snapshot.incomplete, true);
+      assert.ok(degraded.snapshot.error);
+      assert.equal(degraded.incomingNodes.some(node => node.id === "text-upstream"), false);
+    } else {
+      assert.equal(degraded.snapshot.source, "tapnow-api");
+      assert.equal(degraded.snapshot.nodeCount, 4);
+      assert.equal(degraded.snapshot.incomplete, true);
+      assert.ok(degraded.snapshot.relationsError);
+      assert.equal(degraded.incomingNodes.some(node => node.id === "text-upstream"), true);
+    }
+    await host.locator(".close-action").click();
+  }
+  Object.assign(apiMode, { snapshotStatus: 200, snapshotBody: null, relationsStatus: 200, relationsBody: null });
+  await page.goto(`https://app.tapnow.ai/p/${project}?c=${a}`);
+  await host.waitFor();
   await page.evaluate((id) => history.pushState({}, "", `?c=${id}`), b);
   await panel.waitFor({ state: "hidden" });
   await page.evaluate(() => {
@@ -264,7 +323,7 @@ try {
     assert.equal(data.nodeId, "image-target");
     const box = await panel.boundingBox();
     assert.ok(box && box.x >= 0 && box.x + box.width <= viewport.width);
-    await page.screenshot({ path: path.join(output, `panel-${viewport.width}.png`) });
+    await page.screenshot({ path: path.join(output, `panel-${viewport.width}.png`), timeout: 60000 });
     await host.locator(".close-action").click();
   }
   if (process.env.TAPNOW_LIFECYCLE) {

@@ -23,13 +23,12 @@ import {
 } from "../utils/reviewer";
 import {
   buildReferenceBindings,
-  relationsFromPayload,
-  snapshotFromPayload,
   toReviewConnectionInfo,
   toReviewNodeInfo,
   type TapNowApiNode,
   type TapNowCanvasSnapshot
 } from "../utils/tapnow";
+import { readTapNowSnapshot } from "../utils/tapnow-api";
 import {
   LLM_REQUEST_TIMEOUT_MS,
   selectPreparedImages
@@ -500,44 +499,14 @@ export default defineContentScript({
           )}?with_nodes=true&with_connections=true`,
           location.origin
         ).toString();
-        const response = await fetch(endpoint);
-        if (!response.ok) {
-          throw new Error(`TapNow 画布接口 HTTP ${response.status}`);
-        }
-        const snapshot = snapshotFromPayload(await response.json());
-        if (!snapshot) {
-          throw new Error("TapNow 画布接口没有返回节点和连线数据。");
-        }
-
         const relationsEndpoint = new URL(
           `/api/canvas/v1/canvases/${encodeURIComponent(
             canvasId
           )}/nodes?limit=1000&include_relations=true`,
           location.origin
         ).toString();
-        let relationsError = "";
-        try {
-          const relationsResponse = await fetch(relationsEndpoint);
-          if (!relationsResponse.ok) {
-            throw new Error(
-              `TapNow 节点关系接口 HTTP ${relationsResponse.status}`
-            );
-          }
-          snapshot.relations =
-            relationsFromPayload(await relationsResponse.json()) || undefined;
-          if (!snapshot.relations) {
-            throw new Error("TapNow 节点关系接口没有返回 relations。");
-          }
-        } catch (error) {
-          relationsError =
-            error instanceof Error ? error.message : String(error);
-        }
-        return {
-          snapshot,
-          endpoint,
-          relationsEndpoint,
-          relationsError
-        };
+        const accessToken = localStorage.getItem("access_token") || "";
+        return readTapNowSnapshot(endpoint, relationsEndpoint, accessToken, fetch);
       }
 
       function focusedReferenceUrls(element: Element | null): string[] {
@@ -1256,7 +1225,7 @@ export default defineContentScript({
           outgoingConnections,
           referenceBindings,
           snapshot: {
-            source: apiFocusInfo ? "tapnow-api" : "focused-page-dom",
+            source: apiSnapshot && apiFocusInfo ? "tapnow-api" : "focused-page-dom",
             endpoint: apiEndpoint || null,
             nodeCount: apiSnapshot?.nodes.length ?? null,
             connectionCount: apiSnapshot?.connections.length ?? null,
@@ -1271,10 +1240,11 @@ export default defineContentScript({
                     : "dom-edge-order",
             relationsEndpoint: apiRelationsEndpoint || null,
             relationsError: apiRelationsError || null,
-            error: apiSnapshotError || null
+            error: apiSnapshotError || null,
+            incomplete: !apiSnapshot || Boolean(apiRelationsError)
           },
           fieldCount: textMaterials.length,
-          source: apiFocusInfo
+          source: apiSnapshot && apiFocusInfo
             ? "focused-page-node+tapnow-api"
             : "focused-page-node"
         };

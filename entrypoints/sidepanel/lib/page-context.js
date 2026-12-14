@@ -38,6 +38,44 @@ export async function capturePage(expectedUrl, canvasId, archive) {
     const titleField = (!workrally && firstVisible(document, '.ia-tree-row.is-active .ia-tree-title')) ||
       firstVisible(root, titleSelector) || firstVisible(document, titleSelector);
     title = valueOf(titleField) || title;
+    // React Flow unmounts offscreen elements. Keep values, never DOM references,
+    // from each viewport visited by the original-image scan.
+    const summaries = new Map();
+    const connections = new Map();
+    const isSelected = el => el.matches('.selected,[aria-selected="true"]');
+    function collectSummary(scope) {
+      const elements = [...scope.querySelectorAll(nodeSelector)].filter(visible);
+      const selected = elements.filter(isSelected);
+      const editors = 'textarea,[contenteditable="true"],[contenteditable="plaintext-only"],input[placeholder*="提示词"],[role="textbox"]:not(input)';
+      const external = [...document.querySelectorAll(editors)].filter(el => visible(el) && !el.closest(nodeSelector) &&
+        !el.matches(titleSelector) && !el.closest('[role="search"],[role="dialog"],form[role="search"]') &&
+        (!el.closest("[data-canvas-instance]") || root.contains(el)) &&
+        !/搜索|search|评论|comment/i.test(`${el.getAttribute("placeholder")} ${el.getAttribute("aria-label")}`));
+      const promptEditor = external.find(el => el.matches('[aria-label="提示词"],[aria-label="Prompt" i]')) ||
+        external.find(el => !el.closest('.ak-prompt-editor--editor-input') &&
+          (el.closest('[data-generation-input-shell],[data-node-generation-workbench],[data-testid*="prompt"]') ||
+          /提示词|prompt/i.test(el.getAttribute("placeholder"))));
+      for (const el of elements) {
+        const key = el.dataset.id || el.dataset.nodeId || el.style.transform || el;
+        const previous = summaries.get(key);
+        const id = previous?.id || clean(el.dataset.id || el.dataset.nodeId) || `node-${summaries.size + 1}`;
+        const type = clean(el.dataset.nodeType || el.dataset.type || [...el.classList].find(name => name.startsWith("react-flow__node-"))?.slice(17)
+          || el.querySelector("video,audio,img")?.localName || id.match(/^([a-z]+)-/i)?.[1] || "未知");
+        const editor = (selected.length === 1 && selected[0] === el && promptEditor) || firstVisible(el, editors);
+        const prompt = valueOf(editor || firstVisible(el, '.cv2-node-running__prompt,[data-testid="canvas-node-prompt-textarea"],[data-photo-editor-prompt]')).slice(0, 4000);
+        const text = valueOf(firstVisible(el, '[data-testid="canvas-node-text-content"]') || el).slice(0, 2000);
+        summaries.set(key, { id, type, selected: previous?.selected || isSelected(el),
+          prompt: previous?.prompt || prompt, text: previous?.text || text });
+      }
+      for (const el of scope.querySelectorAll('.react-flow__edge,[aria-label^="Edge from "]')) {
+        if (!visible(el)) continue;
+        const match = /^Edge from (.+) to (.+)$/i.exec(el.getAttribute("aria-label") || "");
+        const source = clean(el.dataset.source || match?.[1]);
+        const target = clean(el.dataset.target || match?.[2]);
+        const key = el.dataset.id || el.id || JSON.stringify([source, target, el.dataset.sourceHandle, el.dataset.targetHandle]);
+        if (!connections.has(key) || (source && target)) connections.set(key, { source, target });
+      }
+    }
     if (archive && workrally) {
       // React Flow virtualizes nodes. Fit the board first, then visit gaps via the minimap.
       const flow = firstVisible(root, '.react-flow');
@@ -66,6 +104,7 @@ export async function capturePage(expectedUrl, canvasId, archive) {
         }
       }
       function collect() {
+        collectSummary(flow);
         for (const node of flow.querySelectorAll(nodeSelector)) {
           const matrix = new DOMMatrixReadOnly(getComputedStyle(node).transform);
           const key = position(matrix.e, matrix.f);
@@ -118,10 +157,11 @@ export async function capturePage(expectedUrl, canvasId, archive) {
       } finally {
         if (openMap && current() && toggle.getAttribute('aria-pressed') === 'true') toggle.click();
       }
+    } else {
+      collectSummary(root);
     }
-    const elements = [...root.querySelectorAll(nodeSelector)].filter(visible);
-    const selected = elements.filter(el => el.matches('.selected,[aria-selected="true"]'));
     if (archive && !workrally) {
+      const elements = [...root.querySelectorAll(nodeSelector)].filter(visible);
       for (const [index, node] of elements.entries()) {
         if (!node.matches('.react-flow__node-image')) continue;
         const images = [...node.querySelectorAll('img')].filter(image => visible(image) &&
@@ -130,37 +170,18 @@ export async function capturePage(expectedUrl, canvasId, archive) {
         const image = images[0];
         const url = image.currentSrc || image.src;
         if (!url.startsWith('https://') || url.length > 512) continue;
-        previews.push({ url, node: index + 1, selected: selected.includes(node), width: image.naturalWidth, height: image.naturalHeight });
+        previews.push({ url, node: index + 1, selected: isSelected(node), width: image.naturalWidth, height: image.naturalHeight });
       }
     }
-    const editors = 'textarea,[contenteditable="true"],[contenteditable="plaintext-only"],input[placeholder*="提示词"],[role="textbox"]:not(input)';
-    const external = [...document.querySelectorAll(editors)].filter(el => visible(el) && !el.closest(nodeSelector) &&
-      !el.matches(titleSelector) && !el.closest('[role="search"],[role="dialog"],form[role="search"]') &&
-      (!el.closest("[data-canvas-instance]") || root.contains(el)) &&
-      !/搜索|search|评论|comment/i.test(`${el.getAttribute("placeholder")} ${el.getAttribute("aria-label")}`));
-    const promptEditor = external.find(el => el.matches('[aria-label="提示词"],[aria-label="Prompt" i]')) ||
-      external.find(el => !el.closest('.ak-prompt-editor--editor-input') &&
-        (el.closest('[data-generation-input-shell],[data-node-generation-workbench],[data-testid*="prompt"]') ||
-        /提示词|prompt/i.test(el.getAttribute("placeholder"))));
-    const nodes = elements.slice(0, 200).map((el, index) => {
-      const id = clean(el.dataset.id || el.dataset.nodeId) || `node-${index + 1}`;
-      const type = el.dataset.nodeType || el.dataset.type || [...el.classList].find(name => name.startsWith("react-flow__node-"))?.slice(17)
-        || el.querySelector("video,audio,img")?.localName || id.match(/^([a-z]+)-/i)?.[1] || "未知";
-      const editor = (selected.length === 1 && selected[0] === el && promptEditor) || firstVisible(el, editors);
-      const prompt = valueOf(editor || firstVisible(el, '.cv2-node-running__prompt,[data-testid="canvas-node-prompt-textarea"],[data-photo-editor-prompt]'));
-      const text = valueOf(firstVisible(el, '[data-testid="canvas-node-text-content"]') || el);
-      return { id, type, selected: selected.includes(el), prompt: prompt.slice(0, 4000), text: text.slice(0, 2000) };
-    });
-    const links = [...root.querySelectorAll('.react-flow__edge,[aria-label^="Edge from "]')].filter(visible);
-    const edges = links.slice(0, 500).map(el => {
-      const match = /^Edge from (.+) to (.+)$/i.exec(el.getAttribute("aria-label") || "");
-      return { source: clean(el.dataset.source || match?.[1]), target: clean(el.dataset.target || match?.[2]) };
-    });
+    const nodes = [...summaries.values()].sort((a, b) => Number(b.selected) - Number(a.selected)).slice(0, 200);
+    const edges = [...connections.values()].slice(0, 500);
     const site = workrally ? "workrally" : "tapnow";
     const prompts = nodes.filter(node => node.prompt).length;
-    const coverage = `已渲染节点 ${elements.length}，连线 ${links.length}，可读提示词 ${prompts}。仅收录前 200 个节点和 500 条连线，每节点提示词最多 4000 字，正文最多 2000 字。选中节点后可重新读取外部编辑区。`;
-    const lines = [...nodes].sort((a, b) => Number(b.selected) - Number(a.selected)).map(node =>
-      `${node.selected ? '★ ' : ''}${node.type} · ${node.id} ${node.prompt ? `提示词：${node.prompt}` : node.text || '（未显示文字）'}`);
+    const coverage = `已渲染节点 ${summaries.size}，连线 ${connections.size}，可读提示词 ${prompts}。仅收录前 200 个节点和 500 条连线，每节点提示词最多 4000 字，正文最多 2000 字。选中节点后可重新读取外部编辑区。`;
+    const lines = nodes.map(node => {
+      const content = [node.prompt && `提示词：${node.prompt}`, node.text !== node.prompt && node.text].filter(Boolean);
+      return `${node.selected ? '★ ' : ''}${node.type} · ${node.id} ${content.join(' · ') || '（未显示文字）'}`;
+    });
     const summary = [`${workrally ? 'WorkRally' : 'TapNow'} · ${title}`, coverage, ...lines,
       ...edges.map(edge => `${edge.source || '?'} → ${edge.target || '?'}`)].join("\n");
     canvas = { site, canvasId, title, nodeCount: nodes.length, edgeCount: edges.length, nodes, edges, coverage, summary };
@@ -239,5 +260,5 @@ export async function capturePage(expectedUrl, canvasId, archive) {
     output.prepend(summary);
   }
   const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>TapNow Companion 网页快照</title><style>body{max-width:880px;margin:auto;padding:20px;font:16px/1.6 system-ui;overflow-wrap:anywhere}header,pre{white-space:pre-wrap}header{background:#edf6f5;padding:12px}img{max-width:100%}</style>${banner.outerHTML}${output.outerHTML}</html>`;
-  return { title, url: source, capturedAt, searchText: fullText, html, media, previews, scan };
+  return { title, url: source, capturedAt, searchText: fullText, html, media, previews, scan, canvas };
 }

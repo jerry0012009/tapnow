@@ -1,5 +1,11 @@
 # TapNow Chrome 扩展
 
+## Companion 0.1.27 双站版
+
+[下载 Chrome ZIP](tapnow-companion-0.1.27-chrome.zip) · [查看兼容性与视口快照回归](../docs/COMPANION_WORKRALLY_ACCEPTANCE-0.1.27.md)
+
+修复 TapNow API 请求的同源认证，并在快照或关系请求失败时记录错误和降级来源。WorkRally 备份会在视口扫描期间合并去重节点、提示词和连线，HTML 摘要及搜索内容覆盖已扫描视口。Windows Chrome for Testing 的双站兼容、失败降级和脱敏视口回放通过。真实登录画布和模型审阅未在 0.1.27 验收，边界见验收记录。
+
 ## Companion 0.1.26 双站版
 
 [下载 Chrome ZIP](tapnow-companion-0.1.26-chrome.zip) · [查看登录画布实测记录](../docs/COMPANION_WORKRALLY_ACCEPTANCE-0.1.26.md)
