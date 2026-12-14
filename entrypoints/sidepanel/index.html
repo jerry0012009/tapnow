@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TapNow Companion</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">TAPNOW · WORKRALLY</p>
+        <h1>副驾驶</h1>
+        <p class="subtitle">用网页或项目资料准备创作稿</p>
+      </div>
+      <span class="status-dot" id="statusDot" title="等待操作"></span>
+    </header>
+
+    <section class="source-card" aria-label="当前上下文来源">
+      <div class="source-icon">↗</div>
+      <div class="source-copy">
+        <strong id="pageTitle">尚无上下文</strong>
+        <span id="pageUrl">读取当前页或导入项目资料</span>
+      </div>
+    </section>
+
+    <nav class="tabs" aria-label="功能切换">
+      <button class="tab is-active" data-tab="copilot">副驾驶</button>
+      <button class="tab" data-tab="backup">网页备份</button>
+      <button class="tab" data-tab="settings">设置</button>
+    </nav>
+
+    <section class="panel is-active" id="panel-copilot">
+      <div class="action-row">
+        <button class="button button-primary" id="readPage">读取当前页</button>
+        <button class="button button-secondary" id="openImport" aria-expanded="false" aria-controls="projectImport">导入项目资料</button>
+        <button class="button button-secondary" id="clearContext">清除上下文</button>
+        <button class="button button-secondary is-hidden" id="exportCanvasSnapshot">导出画布快照</button>
+      </div>
+      <p class="hint" id="siteHint"></p>
+
+      <form class="context-summary is-hidden" id="projectImport">
+        <label for="importFormat">导入格式</label>
+        <select id="importFormat">
+          <option value="text">项目纯文本（手工粘贴）</option>
+          <option value="shotlist">WorkRally CLI 场次列表 JSON（文档字段）</option>
+        </select>
+        <label for="importSource">项目名 / 来源备注（可选，120 字以内）</label>
+        <input id="importSource" maxlength="120" placeholder="例如：雾港信号 · 模拟数据">
+        <label for="importText">粘贴内容</label>
+        <textarea id="importText" rows="5" spellcheck="false" aria-describedby="importHint"></textarea>
+        <p class="hint" id="importHint"></p>
+        <button class="button button-dark" type="submit">用作当前上下文</button>
+      </form>
+
+      <div class="context-summary is-hidden" id="contextSummary">
+        <div class="summary-line"><span id="contextKind">当前上下文</span><strong id="contextStats">0 字</strong></div>
+        <p id="contextExcerpt"></p>
+        <div class="chips" id="contextChips"></div>
+      </div>
+
+      <div class="section-heading">
+        <h2>问当前上下文</h2>
+        <span class="support-tag">可配置模型</span>
+      </div>
+      <textarea aria-label="问题" id="question" rows="3" placeholder="例如：把这个页面整理成一个短视频选题，并给出三种开场钩子"></textarea>
+      <div class="question-actions">
+        <button class="button button-dark" id="askQuestion">生成回答</button>
+        <button class="button button-secondary is-hidden" id="cancelQuestion">取消请求</button>
+      </div>
+      <p class="hint">点击“生成回答”会将当前上下文发送到你设置的模型端点。导入和本地创作稿无需模型。</p>
+      <div class="result-box is-hidden" id="answerBox" aria-live="polite"></div>
+
+      <div class="section-heading section-heading-spaced">
+        <h2>创作辅助</h2>
+        <span class="support-tag support-tag-green">本地生成</span>
+      </div>
+      <p class="hint">根据当前上下文起草，可直接编辑、复制或导出交接稿。</p>
+      <div class="assist-grid">
+        <button class="assist-card" data-assist="brief"><span>✦</span><strong>创作简报</strong><small>主题、受众、钩子</small></button>
+        <button class="assist-card" data-assist="shots"><span>▣</span><strong>镜头草案</strong><small>三段式镜头建议</small></button>
+        <button class="assist-card" data-assist="handoff"><span>↗</span><strong>WorkRally 交接稿</strong><small>导出可交给 CLI / Skill</small></button>
+      </div>
+      <textarea class="result-box is-hidden" id="assistBox" rows="8" aria-label="可编辑创作稿"></textarea>
+      <div class="action-row is-hidden" id="assistActions">
+        <button class="button button-secondary" id="copyAssist">复制当前稿</button>
+        <button class="button button-secondary is-hidden" id="exportHandoff">导出 Markdown</button>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-backup">
+      <div class="backup-intro">
+        <div>
+          <h2>网页备份</h2>
+          <p>WorkRally 会自动适配全画布并下载原图 ZIP。打包期间请保持侧栏打开。</p>
+        </div>
+        <button class="button button-primary" id="backupPage">备份当前页</button>
+      </div>
+      <div class="backup-note">
+        <strong>覆盖范围</strong>
+        <span>本机快照保存文字和可读取的预览图。WorkRally 按图片地址去重，扫描范围和失败节点见备份卡片。TapNow 可在卡片中逐张下载。原图链接可能失效。</span>
+      </div>
+      <label class="search-label" for="backupSearch">搜索本地备份</label>
+      <input id="backupSearch" type="search" placeholder="按标题、网址或页面内容搜索">
+      <div id="backupList" class="backup-list"></div>
+    </section>
+
+    <section class="panel" id="panel-settings">
+      <iframe title="副驾驶设置" src="/popup.html" style="width:100%;height:1100px;border:none;border-radius:8px"></iframe>
+    </section>
+
+    <p class="feedback" id="feedback" role="status"></p>
+  </main>
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

@@ -27,8 +27,10 @@ app.innerHTML = `
     .hint { color: #64748b; font-size: 11px; line-height: 1.4; margin-top: 5px; }
     #status { min-height: 18px; margin-top: 8px; color: #15803d; font-size: 12px; }
   </style>
-  <h1>TapNow Companion 0.1</h1>
-  <p>TapNow 节点审阅</p>
+  <h1>TapNow Companion ${browser.runtime.getManifest().version}</h1>
+  <p>TapNow 节点审阅 · WorkRally 画布 · 网页快照</p>
+  <button id="openPanel" type="button">打开副驾驶侧栏</button>
+  <p id="panelHint">普通网页请先点击扩展图标授权当前标签页，再在侧栏读取或备份。</p>
   <div class="row"><input id="enabled" type="checkbox"><label for="enabled">启用副驾驶</label></div>
   <label for="requiredTerms">团队要求词（逗号或换行分隔）</label>
   <textarea id="requiredTerms" placeholder="例如：电影感, 品牌色"></textarea>
@@ -50,13 +52,28 @@ app.innerHTML = `
     <input id="llmBaseUrl" type="text" placeholder="https://api.acucompute.com/v1">
     <label for="apiKey">API Key</label>
     <input id="apiKey" type="password" placeholder="留空表示不修改已保存的 Key">
-    <div class="hint">点击检测会向配置的 API 发送当前节点文字与图片，可能产生费用。Key 不会同步到 Chrome 账号。</div>
+    <div class="hint">审阅与问答共用 OpenAI 或 ACU 的 HTTPS 接口。检测会发送当前节点文字与图片，问答会发送当前上下文，可能产生费用。Key 仅保存在本机。</div>
   </div>
   <button id="save" type="button">保存设置</button>
   <div id="status" role="status"></div>
 `;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+if (window !== window.top) {
+  $("openPanel").hidden = $("panelHint").hidden = true;
+  document.body.style.width = "auto";
+} else {
+  const current = await browser.windows.getCurrent();
+  $("openPanel").onclick = async () => {
+    try {
+      await browser.sidePanel.open({ windowId: current.id });
+      window.close();
+    } catch {
+      $("panelHint").textContent = "请使用支持扩展侧栏的 Chrome 116 或更新版本。";
+    }
+  };
+}
 
 const { settings, apiKey: configuredKey } = await loadCompanionSettings(browser.storage);
 
@@ -80,11 +97,12 @@ $("save").addEventListener("click", async () => {
     llmProtocol: ($("llmProtocol") as HTMLSelectElement).value as ReviewSettings["llmProtocol"],
     llmModel: ($("llmModel") as HTMLInputElement).value,
     llmBaseUrl: ($("llmBaseUrl") as HTMLInputElement).value,
-    requiredTerms: ($("requiredTerms") as HTMLTextAreaElement).value,
-    forbiddenTerms: ($("forbiddenTerms") as HTMLTextAreaElement).value
+    requiredTerms: ($("requiredTerms") as HTMLTextAreaElement).value.split(/[,，\n]/),
+    forbiddenTerms: ($("forbiddenTerms") as HTMLTextAreaElement).value.split(/[,，\n]/)
   });
   const apiKey = ($("apiKey") as HTMLInputElement).value.trim();
   await browser.storage.sync.set(next);
   if (apiKey) await browser.storage.local.set({ apiKey });
-  $("status").textContent = "已保存。刷新 TapNow 页面后生效。";
+  $<HTMLInputElement>("apiKey").value = "";
+  $("status").textContent = "已保存，节点审阅与问答共用此连接。";
 });

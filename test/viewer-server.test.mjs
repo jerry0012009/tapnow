@@ -8,17 +8,19 @@ import { once } from "node:events";
 
 test("viewer serves only recorded local media and supports byte ranges", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "tapnow-viewer-test-"));
-  const outside = path.join(root, "secret.txt");
+  const outside = path.join(root, "external");
   const backup = path.join(root, "backup");
   let child;
   try {
     await fs.mkdir(path.join(backup, "objects"), { recursive: true });
-    await fs.writeFile(outside, "secret");
+    await fs.mkdir(outside);
+    await fs.writeFile(path.join(outside, "secret.txt"), "secret");
     await fs.writeFile(path.join(backup, "objects/sample"), "0123456789");
-    await fs.symlink(outside, path.join(backup, "objects/outside"));
+    // Windows supports directory junctions without developer mode or admin rights.
+    await fs.symlink(outside, path.join(backup, "objects/outside"), process.platform === "win32" ? "junction" : "dir");
     const assets = [
       { referenceId: "a", status: "verified", file: "objects/sample", bytes: 10, contentType: "image/png", sha256: "synthetic" },
-      { referenceId: "symlink", status: "verified", file: "objects/outside", bytes: 6, contentType: "image/png" },
+      { referenceId: "symlink", status: "verified", file: "objects/outside/secret.txt", bytes: 6, contentType: "image/png" },
       { referenceId: "revalidating", status: "queued", file: "objects/sample", bytes: 10, contentType: "image/png", sha256: "a".repeat(64) },
       { referenceId: "missing", status: "retryable", reason: "HTTP 404" }
     ];
