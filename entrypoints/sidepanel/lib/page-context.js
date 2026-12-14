@@ -71,7 +71,7 @@ export function capturePage(expectedUrl, canvasId, archive) {
     canvas = { site, canvasId, title, nodeCount: nodes.length, edgeCount: edges.length, nodes, edges, coverage, summary };
   }
 
-  const excluded = 'form,button,input,textarea,select,script,style,noscript,template,iframe,object,embed,[contenteditable],[role="textbox"],#tapnow-companion-host';
+  const excluded = 'form,button,input,textarea,select,script,style,noscript,template,iframe,object,embed,[contenteditable],[role="textbox"],#tapnow-companion-host,#tapnow-dual-companion-host';
   const selectionRange = window.getSelection();
   const selectedText = !archive && !canvas && selectionRange?.rangeCount && !selectionRange.isCollapsed &&
     !selectionRange.anchorNode?.parentElement?.closest(excluded) && !selectionRange.getRangeAt(0).cloneContents().querySelector(excluded)

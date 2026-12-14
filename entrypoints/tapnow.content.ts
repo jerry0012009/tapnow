@@ -97,7 +97,7 @@ export default defineContentScript({
       updateRoute();
       if (
         !dockRoute(location.href).workspace ||
-        document.getElementById("tapnow-companion-host")
+        document.getElementById("tapnow-dual-companion-host")
       ) {
         return;
       }
@@ -142,13 +142,14 @@ export default defineContentScript({
       };
 
       const host = document.createElement("div");
-      host.id = "tapnow-companion-host";
+      host.id = "tapnow-dual-companion-host";
       const shadow = host.attachShadow({ mode: "open" });
       shadow.innerHTML = `
         <style>
           :host { all: initial; position:fixed; inset:0; width:100%; height:100%; margin:0; padding:0; border:0; background:transparent; pointer-events:none; z-index:2147483647; }
           .dock { position:fixed; right:20px; bottom:190px; display:flex; align-items:center; gap:5px; max-width:calc(100vw - 16px); padding:5px; border:1px solid #bdc9cf; border-radius:8px; background:#fff; box-shadow:0 3px 12px #17212b26; pointer-events:auto; z-index:2; }
           .dock button { border:0; border-radius:5px; min-height:34px; padding:6px 9px; font:600 13px/1.2 system-ui,sans-serif; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; gap:5px; }
+          .dock.coexisting { bottom:min(250px, calc(100vh - 56px)); }
           .dock button:disabled { opacity:.5;cursor:not-allowed; }
           .dock button[hidden], .dock[hidden] { display:none; }
           .creative { background:#0f766e; color:white; }
@@ -216,10 +217,14 @@ export default defineContentScript({
       const dock = shadow.querySelector<HTMLDivElement>(".dock")!;
       launcher.hidden = workrally;
       const creative = shadow.querySelector<HTMLButtonElement>(".creative")!;
+      const creativeLabel = () => dock.classList.contains("coexisting") ? "双站副驾驶" : "副驾驶";
       creative.onclick = async () => {
         try {
           const response = await browser.runtime.sendMessage({ type: "tapnow:open-panel" });
-          if (response?.ok) return;
+          if (response?.ok) {
+            creative.textContent = creativeLabel();
+            return;
+          }
         } catch { /* The extension may have just been updated. */ }
         creative.textContent = "请从扩展图标打开";
       };
@@ -1815,6 +1820,12 @@ export default defineContentScript({
       }, { signal: lifecycle.signal });
       let lastRoute = "";
       updateRoute = (url = location.href) => {
+        // The separate TapNow-only extension uses the original host and dock position.
+        const coexisting = !workrally && !!document.getElementById("tapnow-companion-host");
+        if (dock.classList.contains("coexisting") !== coexisting) {
+          dock.classList.toggle("coexisting", coexisting);
+          creative.textContent = creativeLabel();
+        }
         const { canvasId: canvas, workspace } = dockRoute(url);
         const route = `${new URL(url).pathname}:${canvas || ""}`;
         if (route !== lastRoute) {

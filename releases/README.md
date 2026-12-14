@@ -1,8 +1,10 @@
 # TapNow Chrome 扩展
 
-## Companion 0.1.23 双站候选版
+## Companion 0.1.24 双站候选版
 
-[下载 Chrome ZIP](tapnow-companion-0.1.23-chrome.zip) · [查看实测记录](../docs/COMPANION_WORKRALLY_ACCEPTANCE-0.1.23.md)
+[下载 Chrome ZIP](tapnow-companion-0.1.24-chrome.zip) · [查看登录画布实测记录](../docs/COMPANION_WORKRALLY_ACCEPTANCE-0.1.24.md)
+
+如果同时安装了 TapNow 单站版，TapNow 画布中请点击绿色「双站副驾驶」。两个扩展的浮条独立显示，设置和备份各自保存。
 
 按下方步骤安装后，刷新已打开的页面。在 TapNow 工作空间或 WorkRally 无限画布中打开具体画布，选中一个节点，点击浮条「副驾驶」→「读取当前页」。切换节点后重新读取。TapNow 浮条还提供「节点审阅」。
 
