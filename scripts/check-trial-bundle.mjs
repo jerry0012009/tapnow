@@ -15,7 +15,7 @@ const area = values => ({
   set: async update => { Object.assign(values, update); }
 });
 const context = vm.createContext({
-  chrome: { runtime: { id: "trial-bundle-test", onMessage: { addListener: listener => listeners.push(listener) } }, storage: { sync: area(sync), local: area(local) } },
+  chrome: { runtime: { id: "trial-bundle-test", onInstalled: { addListener() {} }, onMessage: { addListener: listener => listeners.push(listener) } }, storage: { sync: area(sync), local: area(local) } },
   console: { warn() {}, error() {} },
   URL, Response, TextEncoder, TextDecoder, AbortController, DOMException,
   Uint8Array, ArrayBuffer, Blob, ReadableStream, crypto: globalThis.crypto,
@@ -48,5 +48,5 @@ assert.ok(local.apiKey === apiKey, "key must be installed into local storage");
 assert.equal("apiKey" in sync, false);
 const popupFile = (await fs.readdir(".output/companion/chrome-mv3/chunks")).find(file => file.startsWith("popup-"));
 const popup = await fs.readFile(`.output/companion/chrome-mv3/chunks/${popupFile}`, "utf8");
-assert.ok(!popup.includes('id="llmEnabled"') && !popup.includes('id="llmIncludeImages"'));
-console.log("PASS: built background uses embedded trial key, gpt-6.1-sol, image payload and real message handler; zero startup LLM calls; popup has no opt-in checkboxes. Network fully stubbed.");
+assert.ok(popup.includes('id="llmEnabled"') && popup.includes('id="llmIncludeImages"'));
+console.log("PASS: trial build uses configured key, model and image payload; zero startup LLM calls; popup exposes model/image controls. Network fully stubbed.");

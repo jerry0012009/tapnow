@@ -4,6 +4,10 @@ import { loadCompanionSettings } from "../utils/companion-settings";
 import { LlmRequestError, reviewWithLlm } from "../utils/llm";
 import { MAX_SINGLE_IMAGE_BYTES } from "../utils/limits";
 import { messageListener } from "../utils/messages";
+import { TAPNOW_INTERNATIONAL_ORIGIN, tapnowOrigin } from "../utils/tapnow-site";
+import { prepareVideoMaterials } from "../utils/video";
+import { normalizeAcuEndpoint } from "../utils/acu-endpoint";
+import { parseCreativeMemory } from "../utils/creative-memory";
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -58,6 +62,9 @@ async function compressImage(
 }
 
 export default defineBackground(() => {
+  browser.runtime.onInstalled?.addListener(details => {
+    if (details.reason === "install") void browser.tabs.create({ url: browser.runtime.getURL("/connect.html") });
+  });
   browser.runtime.onMessage.addListener((message, sender, respond) => {
     if (message?.type !== "tapnow:open-panel" || !sender.tab) return false;
     // Keep Chrome's user gesture when the canvas dock opens the global side panel.
@@ -73,9 +80,8 @@ export default defineBackground(() => {
       try {
         const source = new URL(String(message.url || ""));
         if (
-          source.protocol !== "https:" ||
-          !(
-            source.hostname === "app.tapnow.ai" ||
+          source.protocol !== "https:" || !(
+            tapnowOrigin(source) ||
             source.hostname.endsWith(".tapnow.media") ||
             source.hostname.endsWith(".tapnow.top")
           )
@@ -95,7 +101,7 @@ export default defineBackground(() => {
           sourceUrl = candidate.toString();
           try {
             const candidateResponse = await fetch(candidate, {
-              headers: { Referer: "https://app.tapnow.ai/" }
+              headers: { Referer: `${tapnowOrigin(sender.url) || TAPNOW_INTERNATIONAL_ORIGIN}/` }
             });
             if (candidateResponse.ok) {
               response = candidateResponse;
@@ -156,16 +162,22 @@ export default defineBackground(() => {
     if (message?.type !== "tapnow:llm-review") return undefined;
 
     const { settings, apiKey } = await loadCompanionSettings(browser.storage);
-    if (!apiKey) return { ok: false, error: "请在副驾驶设置中配置 API Key。" };
     if (!settings.llmEnabled) {
       return { ok: false, error: "LLM 审阅未启用。" };
     }
 
+    let draft = message.draft;
     try {
-      let draft = message.draft;
-      if (new URL(settings.llmBaseUrl).hostname === "api.acucompute.com") {
+      if (draft.videoMaterials?.length && settings.llmIncludeImages) {
+        draft = await prepareVideoMaterials(draft, browser.runtime, {
+          baseUrl: settings.llmBaseUrl, apiKey, model: "gemini-3.5-flash-lite"
+        });
+      }
+      let memoryBase = "";
+      try { memoryBase = normalizeAcuEndpoint(settings.llmBaseUrl); } catch { /* Non-ACU providers do not have ACU memory. */ }
+      if (memoryBase) {
         try {
-          const response = await fetch(`${settings.llmBaseUrl.replace(/\/$/, "")}/private-acu/creative-assist`, {
+          const response = await fetch(`${memoryBase.replace(/\/$/, "")}/private-acu/creative-assist`, {
             method: "POST",
             headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
             signal: AbortSignal.timeout(48_000),
@@ -175,7 +187,7 @@ export default defineBackground(() => {
           });
           if (!response.ok) throw new Error("Creative memory unavailable");
           const memory = await response.json();
-          draft = { ...draft, creativeMemory: { status: memory.status, supplement: memory.supplement || "", references: memory.references || [] } };
+          draft = { ...draft, creativeMemory: parseCreativeMemory(memory) };
         } catch {
           draft = { ...draft, creativeMemory: { status: "unavailable", supplement: "", references: [] } };
         }
@@ -190,12 +202,24 @@ export default defineBackground(() => {
       }, {
         clientRequestId: String(message.clientRequestId || "")
       });
-      if (draft.creativeMemory?.status === "unavailable") result.suggestions.push("本次历史经验暂不可用，审阅仅依据当前素材。");
-      return { ok: true, result };
+      for (const video of draft.videoMaterials || []) {
+        if (video.error) result.suggestions.push(`${video.materialId} 未读取：${video.error}`);
+        if (video.omittedFrames) result.suggestions.push(`${video.materialId} 有 ${video.omittedFrames} 张采样帧因本地传输预算未发送。`);
+        if (video.audio?.status === "no_audio") result.suggestions.push(`${video.materialId} 没有音轨。`);
+        else if (!video.audio?.analyzed) result.suggestions.push(`${video.materialId} 音频未完整分析：${video.audio?.error || video.audio?.status || "未取得音频证据"}`);
+      }
+      if (draft.videoMaterials?.length) result.suggestions.push(settings.llmIncludeImages
+        ? "视频视觉评价仅依据已发送的采样画面；声音评价以各视频返回的音频证据为准，不包含精确口型或音画同步检测。"
+        : "视频画面发送已关闭，本次没有进行视频视觉评价。");
+      return { ok: true, result, creativeMemory: draft.creativeMemory, videoEvidence: (draft.videoMaterials || []).map(({ frames, observations, ...video }) => ({
+        ...video, frameCount: frames?.length || 0,
+        sampledTimestamps: (frames || []).map(frame => frame.timestamp)
+      })) };
     } catch (error) {
       return {
         ok: false,
         error: error instanceof Error ? error.message : String(error),
+        creativeMemory: draft.creativeMemory,
         diagnostics:
           error instanceof LlmRequestError ? error.diagnostics : undefined
       };
