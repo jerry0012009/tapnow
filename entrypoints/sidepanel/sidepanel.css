@@ -96,6 +96,7 @@ textarea:focus, input:focus, select:focus { border-color: var(--accent); box-sha
 .backup-item h3 { margin: 0 0 2px; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .backup-item p { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .backup-item-actions { display: flex; gap: 6px; margin-top: 8px; }
+.backup-item-actions select { flex: 1; min-width: 0; padding: 5px; font-size: 11px; }
 .small-button { padding: 4px 8px; color: var(--accent-strong); border: 1px solid #484267; border-radius: 6px; background: #292443; font-size: 10px; }
 .small-button.danger { color: var(--danger); }
 .checkbox-row { display: flex; align-items: center; gap: 6px; margin-top: 10px; }

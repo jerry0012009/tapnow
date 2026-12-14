@@ -23,6 +23,7 @@ export function capturePage(expectedUrl, canvasId, archive) {
   let title = clean(document.title) || location.hostname;
   let canvas = null;
   let root = document.body;
+  const previews = [];
   if (workrally || canvasId) {
     const instances = [...document.querySelectorAll("[data-canvas-instance]")];
     if (instances.length) {
@@ -38,6 +39,19 @@ export function capturePage(expectedUrl, canvasId, archive) {
     title = valueOf(titleField) || title;
     const elements = [...root.querySelectorAll(nodeSelector)].filter(visible);
     const selected = elements.filter(el => el.matches('.selected,[aria-selected="true"]'));
+    if (archive) {
+      for (const [index, node] of elements.entries()) {
+        if (!node.matches('.react-flow__node-image')) continue;
+        const images = [...node.querySelectorAll('img')].filter(image => visible(image) &&
+          image.naturalWidth && image.naturalHeight && !image.closest('button,[role="button"],.cv2-reference-face,[class*="_overlay_"]') &&
+          (!workrally || image.parentElement.matches('[class*="_content_"]')));
+        if (images.length !== 1) continue;
+        const image = images[0];
+        const url = image.currentSrc || image.src;
+        if (!url.startsWith('https://') || url.length > 512) continue;
+        previews.push({ url, node: index + 1, selected: selected.includes(node), width: image.naturalWidth, height: image.naturalHeight });
+      }
+    }
     const editors = 'textarea,[contenteditable="true"],[contenteditable="plaintext-only"],input[placeholder*="提示词"],[role="textbox"]:not(input)';
     const external = [...document.querySelectorAll(editors)].filter(el => visible(el) && !el.closest(nodeSelector) &&
       !el.matches(titleSelector) && !el.closest('[role="search"],[role="dialog"],form[role="search"]') &&
@@ -144,5 +158,5 @@ export function capturePage(expectedUrl, canvasId, archive) {
     output.prepend(summary);
   }
   const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>TapNow Companion 网页快照</title><style>body{max-width:880px;margin:auto;padding:20px;font:16px/1.6 system-ui;overflow-wrap:anywhere}header,pre{white-space:pre-wrap}header{background:#edf6f5;padding:12px}img{max-width:100%}</style>${banner.outerHTML}${output.outerHTML}</html>`;
-  return { title, url: source, capturedAt, searchText: fullText, html, media };
+  return { title, url: source, capturedAt, searchText: fullText, html, media, previews };
 }

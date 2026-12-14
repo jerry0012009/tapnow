@@ -7,6 +7,7 @@ import {
   readShotlist
 } from "./lib/draft.js";
 import { capturePage } from "./lib/page-context.js";
+import { collectOriginals, fetchOriginal } from "./lib/originals.js";
 import { companionRoute } from "../../utils/tapnow-route";
 import { loadCompanionSettings } from "../../utils/companion-settings";
 import { answerQuestion } from "../../utils/llm";
@@ -248,8 +249,41 @@ function renderBackups() {
     });
     actions.append(view, exportButton, remove);
     item.append(title, meta, actions);
+    if (backup.media?.originals?.length) item.append(originalControls(backup));
     list.append(item);
   });
+}
+
+function originalControls(backup) {
+  const row = document.createElement("div");
+  row.className = "backup-item-actions";
+  const images = backup.media.originals;
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", "选择要下载的画布图片");
+  for (const image of images) {
+    const label = `${image.selected ? "★ 已选 " : ""}节点 ${image.node} · 预览 ${image.width}×${image.height}`;
+    select.add(new Option(label));
+  }
+  const button = document.createElement("button");
+  button.className = "small-button";
+  button.textContent = "下载原图";
+  button.addEventListener("click", async () => {
+    const image = images[select.selectedIndex];
+    button.disabled = select.disabled = true;
+    setFeedback("正在获取原图并核对尺寸…");
+    try {
+      const { blob, width, height, extension } = await fetchOriginal(backup.url, image);
+      const name = `${safeFilename(backup.title)}-node${image.node}-${width}x${height}.${extension}`;
+      await downloadFile(name, blob);
+      setFeedback(`已请求下载原图 ${width}×${height} · ${extension.toUpperCase()} · ${blob.size.toLocaleString()} 字节`);
+    } catch (error) {
+      setFeedback(error.name === "Error" ? error.message : "获取原图失败，请检查网络或使用平台下载按钮。", true);
+    } finally {
+      button.disabled = select.disabled = false;
+    }
+  });
+  row.append(select, button);
+  return row;
 }
 
 function openBackupPreview(backup) {
@@ -267,7 +301,7 @@ function openBackupPreview(backup) {
 }
 
 async function downloadFile(filename, content, type = "text/html;charset=utf-8") {
-  const blob = new Blob([content], { type });
+  const blob = content instanceof Blob ? content : new Blob([content], { type });
   const url = URL.createObjectURL(blob);
   try {
     const link = document.createElement("a");
@@ -355,13 +389,14 @@ async function handleBackup() {
   $("#backupPage").disabled = true;
   setStatus("working", "正在生成当前页面备份…");
   try {
-    const result = await capture(true);
+    const { previews, ...result } = await capture(true);
+    result.media.originals = collectOriginals(result.url, previews);
     const backup = { ...result, id: crypto.randomUUID(), createdAt: Date.now() };
     await transaction("readwrite", store => store.put(backup));
     $("#backupSearch").value = "";
     await refreshBackups();
     const { embedded, images, canvases, videos, audios } = backup.media;
-    setStatus("success", `已保存。内嵌 ${embedded}/${images + canvases} 张图片或画布，省略 ${videos} 视频、${audios} 音频。`);
+    setStatus("success", `已保存。内嵌 ${embedded}/${images + canvases} 张图片或画布，识别到 ${backup.media.originals.length} 个原图链接，省略 ${videos} 视频、${audios} 音频。`);
   } catch (error) {
     if (state.context?.kind === "page") replaceContext(null);
     setStatus("error", "备份失败：" + error.message);
