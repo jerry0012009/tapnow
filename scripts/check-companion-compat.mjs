@@ -21,7 +21,7 @@ const context = await chromium.launchPersistentContext(profile, {
   chromiumSandbox: true,
   headless: false,
   ignoreDefaultArgs: true,
-  args: ["--no-first-run", "--no-default-browser-check", "--disable-background-networking", `--user-data-dir=${profile}`, "--remote-debugging-pipe", ...(process.env.TAPNOW_BUNDLE_HARNESS || process.env.TAPNOW_UI_INSTALL ? [] : [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`]), "about:blank"],
+  args: ["--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-features=CalculateNativeWinOcclusion", "--disable-backgrounding-occluded-windows", `--user-data-dir=${profile}`, "--remote-debugging-pipe", ...(process.env.TAPNOW_BUNDLE_HARNESS || process.env.TAPNOW_UI_INSTALL ? [] : [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`]), "about:blank"],
   serviceWorkers: "allow",
   viewport: { width: 1440, height: 1000 }
 });
@@ -168,7 +168,6 @@ try {
       await route.fulfill({ json: url.pathname.endsWith("/nodes") ? { data: { relations: {} } } : { code: 0, data: direct ? graph(id) : { canvas: graph(id) } } });
     } else await route.fulfill({ contentType: "text/html", body: fixture(url.pathname.startsWith("/p/")) });
   });
-  await page.addInitScript(() => localStorage.setItem("access_token", "fixture-only"));
   const host = page.locator("#tapnow-companion-host");
   const panel = host.locator(".panel");
   async function draft() {

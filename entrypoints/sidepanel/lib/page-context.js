@@ -1,0 +1,148 @@
+// Adapted from WorkRally Copilot (MIT, see WorkRally-LICENSE.txt).
+// Chrome serializes this function for execution in the active tab's isolated world.
+export function capturePage(expectedUrl, canvasId, archive) {
+  if (location.href !== expectedUrl) return { error: "页面已切换，请重新读取。" };
+  const clean = value => String(value || "").trim()
+    .replace(/https?:\/\/[^\s<>]+/gi, url => {
+      try { return new URL(url).origin + new URL(url).pathname; } catch { return "[链接]"; }
+    })
+    .replace(/(?:bearer\s+|sk-)[\w.-]+/gi, "[已隐藏]")
+    .replace(/(?:password|token|api[_-]?key|secret|cookie|密码)\s*[=:：]\s*[^\n]+/gi, "[已隐藏]")
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]+/gi, "[邮箱]")
+    .replace(/\b1[3-9]\d{9}\b/g, "[手机号]");
+  const visible = el => el && !el.closest('[hidden],[inert],[aria-hidden="true"],[data-canvas-active="false"]') &&
+    el.getClientRects().length && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  const valueOf = el => clean(el?.matches('input,textarea')
+    ? el.value : el?.innerText ?? el?.textContent);
+  const firstVisible = (root, selector) => [...root.querySelectorAll(selector)].find(visible);
+  const workrally = location.origin === "https://workrally.qq.com" && /^\/toolbox\/canvas(?:\/|$)/.test(location.pathname);
+  const tapnow = location.origin === "https://app.tapnow.ai" || location.origin === "https://app.tapnow.media";
+  if (tapnow && !canvasId && !archive) return { error: "请先从 TapNow 工作空间进入具体画布，再读取画布标题、节点和连线。" };
+  const source = location.origin + clean(location.pathname);
+  const capturedAt = new Date().toISOString();
+  let title = clean(document.title) || location.hostname;
+  let canvas = null;
+  let root = document.body;
+  if (workrally || canvasId) {
+    const instances = [...document.querySelectorAll("[data-canvas-instance]")];
+    if (instances.length) {
+      root = instances.find(el => visible(el) && (workrally || el.dataset.canvasInstance === canvasId));
+    }
+    const nodeSelector = ".react-flow__node";
+    if (!root || !firstVisible(root, `.react-flow, ${nodeSelector}`)) {
+      return { error: "当前画布尚未显示。请确认已登录、拥有权限并等待画布载入。" };
+    }
+    const titleSelector = '[aria-label="画布名称"],input[placeholder="画布名称"],[data-testid="canvas-name"],[data-testid="canvas-title"]';
+    const titleField = (!workrally && firstVisible(document, '.ia-tree-row.is-active .ia-tree-title')) ||
+      firstVisible(root, titleSelector) || firstVisible(document, titleSelector);
+    title = valueOf(titleField) || title;
+    const elements = [...root.querySelectorAll(nodeSelector)].filter(visible);
+    const selected = elements.filter(el => el.matches('.selected,[aria-selected="true"]'));
+    const editors = 'textarea,[contenteditable="true"],[contenteditable="plaintext-only"],input[placeholder*="提示词"],[role="textbox"]:not(input)';
+    const external = [...document.querySelectorAll(editors)].filter(el => visible(el) && !el.closest(nodeSelector) &&
+      !el.matches(titleSelector) && !el.closest('[role="search"],[role="dialog"],form[role="search"]') &&
+      (!el.closest("[data-canvas-instance]") || root.contains(el)) &&
+      !/搜索|search|评论|comment/i.test(`${el.getAttribute("placeholder")} ${el.getAttribute("aria-label")}`));
+    const promptEditor = external.find(el => el.matches('[aria-label="提示词"],[aria-label="Prompt" i]')) ||
+      external.find(el => !el.closest('.ak-prompt-editor--editor-input') &&
+        (el.closest('[data-generation-input-shell],[data-node-generation-workbench],[data-testid*="prompt"]') ||
+        /提示词|prompt/i.test(el.getAttribute("placeholder"))));
+    const nodes = elements.slice(0, 200).map((el, index) => {
+      const id = clean(el.dataset.id || el.dataset.nodeId) || `node-${index + 1}`;
+      const type = el.dataset.nodeType || el.dataset.type || [...el.classList].find(name => name.startsWith("react-flow__node-"))?.slice(17)
+        || el.querySelector("video,audio,img")?.localName || id.match(/^([a-z]+)-/i)?.[1] || "未知";
+      const editor = (selected.length === 1 && selected[0] === el && promptEditor) || firstVisible(el, editors);
+      const prompt = valueOf(editor || firstVisible(el, '.cv2-node-running__prompt,[data-testid="canvas-node-prompt-textarea"],[data-photo-editor-prompt]'));
+      const text = valueOf(firstVisible(el, '[data-testid="canvas-node-text-content"]') || el);
+      return { id, type, selected: selected.includes(el), prompt: prompt.slice(0, 4000), text: text.slice(0, 2000) };
+    });
+    const links = [...root.querySelectorAll('.react-flow__edge,[aria-label^="Edge from "]')].filter(visible);
+    const edges = links.slice(0, 500).map(el => {
+      const match = /^Edge from (.+) to (.+)$/i.exec(el.getAttribute("aria-label") || "");
+      return { source: clean(el.dataset.source || match?.[1]), target: clean(el.dataset.target || match?.[2]) };
+    });
+    const site = workrally ? "workrally" : "tapnow";
+    const prompts = nodes.filter(node => node.prompt).length;
+    const coverage = `已渲染节点 ${elements.length}，连线 ${links.length}，可读提示词 ${prompts}。仅收录前 200 个节点和 500 条连线，每节点提示词最多 4000 字，正文最多 2000 字。选中节点后可重新读取外部编辑区。`;
+    const lines = [...nodes].sort((a, b) => Number(b.selected) - Number(a.selected)).map(node =>
+      `${node.selected ? '★ ' : ''}${node.type} · ${node.id} ${node.prompt ? `提示词：${node.prompt}` : node.text || '（未显示文字）'}`);
+    const summary = [`${workrally ? 'WorkRally' : 'TapNow'} · ${title}`, coverage, ...lines,
+      ...edges.map(edge => `${edge.source || '?'} → ${edge.target || '?'}`)].join("\n");
+    canvas = { site, canvasId, title, nodeCount: nodes.length, edgeCount: edges.length, nodes, edges, coverage, summary };
+  }
+
+  const excluded = 'form,button,input,textarea,select,script,style,noscript,template,iframe,object,embed,[contenteditable],[role="textbox"],#tapnow-companion-host';
+  const selectionRange = window.getSelection();
+  const selectedText = !archive && !canvas && selectionRange?.rangeCount && !selectionRange.isCollapsed &&
+    !selectionRange.anchorNode?.parentElement?.closest(excluded) && !selectionRange.getRangeAt(0).cloneContents().querySelector(excluded)
+    ? clean(selectionRange.toString()) : "";
+  const headings = canvas ? [title] : [...root.querySelectorAll("h1,h2,h3")].filter(visible).map(valueOf).slice(0, 30);
+  const media = { images: 0, videos: 0, audios: 0, canvases: 0, embedded: 0 };
+  const output = document.createElement("article");
+  let imageBudget = 5_000_000;
+  let size = 0;
+  // Rebuild inert markup from visible text and readable raster pixels only.
+  function visit(node, parent) {
+    if (size >= 500_000) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (canvas) return;
+      const text = node.textContent.slice(0, 500_000 - size);
+      size += text.length;
+      parent.append(text);
+      return;
+    }
+    if (!(node instanceof HTMLElement) || node.matches(excluded) ||
+        (!visible(node) && getComputedStyle(node).display !== "contents")) return;
+    const tag = node.localName;
+    if (["video", "audio", "img", "canvas"].includes(tag)) {
+      media[({ video: "videos", audio: "audios", img: "images", canvas: "canvases" })[tag]]++;
+      if (!archive || imageBudget <= 0 || !["img", "canvas"].includes(tag)) return;
+      try {
+        const bitmap = document.createElement("canvas");
+        const width = node.naturalWidth || node.width;
+        const height = node.naturalHeight || node.height;
+        const scale = Math.min(1, 1200 / Math.max(width, height));
+        bitmap.width = width * scale;
+        bitmap.height = height * scale;
+        if (!bitmap.width || !bitmap.height) return;
+        bitmap.getContext("2d").drawImage(node, 0, 0, bitmap.width, bitmap.height);
+        const src = bitmap.toDataURL("image/webp", 0.82);
+        if (src.length > imageBudget) return;
+        imageBudget -= src.length;
+        const image = document.createElement("img");
+        image.src = src;
+        parent.append(image);
+        media.embedded++;
+      } catch { /* Cross-origin pixels are excluded and reflected in coverage. */ }
+      return;
+    }
+    const block = /^(h[1-6]|p|div|li|blockquote|br|pre|section|article|tr)$/.test(tag);
+    const target = block && !canvas ? document.createElement(tag) : parent;
+    for (const child of node.childNodes) visit(child, target);
+    if (target !== parent && (target.hasChildNodes() || tag === "br")) {
+      target.append("\n");
+      parent.append(target);
+    }
+  }
+  visit(root, output);
+  output.normalize();
+  for (const el of [output, ...output.querySelectorAll("*")]) {
+    for (const node of el.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) node.textContent = clean(node.textContent) + (node.textContent.endsWith("\n") ? "\n" : " ");
+    }
+  }
+  const fullText = canvas?.summary || selectedText || output.textContent.trim();
+  if (!fullText && !media.embedded) return { error: "未读取到可见内容，请等待加载完成后重试。" };
+  const text = fullText.slice(0, 14000);
+  const result = { title, source, capturedAt, selection: selectedText.slice(0, 14000), headings, media, canvas, text, truncated: text.length < fullText.length };
+  if (!archive) return result;
+  const banner = document.createElement("header");
+  banner.textContent = `${title}\n${source} · ${capturedAt}\n${media.embedded ? '含静态图片' : '仅文字'} · 内嵌 ${media.embedded}/${media.images + media.canvases} 张图片或画布，未嵌入 ${media.videos} 视频、${media.audios} 音频。${size >= 500_000 ? '正文已截断。' : ''}`;
+  if (canvas) {
+    const summary = document.createElement("pre");
+    summary.textContent = fullText;
+    output.prepend(summary);
+  }
+  const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>TapNow Companion 网页快照</title><style>body{max-width:880px;margin:auto;padding:20px;font:16px/1.6 system-ui;overflow-wrap:anywhere}header,pre{white-space:pre-wrap}header{background:#edf6f5;padding:12px}img{max-width:100%}</style>${banner.outerHTML}${output.outerHTML}</html>`;
+  return { title, url: source, capturedAt, searchText: fullText, html, media };
+}

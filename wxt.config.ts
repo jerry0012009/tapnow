@@ -12,7 +12,8 @@ const trialKey = !backup && trialKeyFile
 export default defineConfig({
   vite: () => ({ define: { __TAPNOW_TRIAL_API_KEY__: JSON.stringify(trialKey) } }),
   outDir: `.output/${edition}`,
-  filterEntrypoints: backup ? ["background", "popup", "backup", "library", "backup-bridge", "backup-launcher"] : ["background", "popup", "tapnow"],
+  publicDir: backup ? "public" : "companion-public",
+  filterEntrypoints: backup ? ["background", "popup", "backup", "library", "backup-bridge", "backup-launcher"] : ["background", "popup", "tapnow", "sidepanel"],
   hooks: {
     "entrypoints:found"(_wxt, entries) {
       if (!backup) return;
@@ -24,14 +25,13 @@ export default defineConfig({
   },
   manifest: {
     name: backup ? "TapNow Backup - 资产备份与本地画布" : "TapNow Companion - 副驾驶",
-    version: "0.1.22",
-    description: backup ? "Back up TapNow canvases, browse local assets and verify file integrity." : "Review focused TapNow nodes, prompts and references.",
-    permissions: backup ? ["storage", "tabs", "scripting", "declarativeNetRequestWithHostAccess"] : ["storage"],
+    description: backup ? "Back up TapNow canvases, browse local assets and verify file integrity." : "TapNow 节点审阅、WorkRally 与 TapNow 画布摘要、上下文问答、创作稿和本地网页快照。",
+    permissions: backup ? ["storage", "tabs", "scripting", "declarativeNetRequestWithHostAccess"] : ["storage", "activeTab", "scripting"],
     host_permissions: [
       "https://app.tapnow.ai/*",
       "https://files.tapnow.media/*",
       "https://files.tapnow.top/*",
-      ...(!backup ? ["https://api.openai.com/*", "https://api.acucompute.com/*"] : [])
+      ...(!backup ? ["https://app.tapnow.media/*", "https://workrally.qq.com/*", "https://api.openai.com/*", "https://api.acucompute.com/*"] : [])
     ],
     action: {
       default_title: backup ? "TapNow 资产备份" : "TapNow 副驾驶"

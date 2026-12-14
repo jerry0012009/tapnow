@@ -83,15 +83,20 @@ interface LlmResponse {
 type ActiveField = HTMLTextAreaElement | HTMLInputElement | HTMLElement;
 
 export default defineContentScript({
-  matches: ["https://app.tapnow.ai/*"],
+  matches: ["https://app.tapnow.ai/*", "https://app.tapnow.media/*", "https://workrally.qq.com/*"],
   runAt: "document_idle",
   main(ctx) {
+    const workrally = location.origin === "https://workrally.qq.com";
+    function dockRoute(url: string) {
+      if (!workrally) return companionRoute(url);
+      return { workspace: true, canvasId: null };
+    }
     let updateRoute = (_url?: string) => {};
     let disposeMount = () => {};
     const mount = () => {
       updateRoute();
       if (
-        !companionRoute(location.href).workspace ||
+        !dockRoute(location.href).workspace ||
         document.getElementById("tapnow-companion-host")
       ) {
         return;
@@ -145,7 +150,8 @@ export default defineContentScript({
           .dock { position:fixed; right:20px; bottom:190px; display:flex; align-items:center; gap:5px; max-width:calc(100vw - 16px); padding:5px; border:1px solid #bdc9cf; border-radius:8px; background:#fff; box-shadow:0 3px 12px #17212b26; pointer-events:auto; z-index:2; }
           .dock button { border:0; border-radius:5px; min-height:34px; padding:6px 9px; font:600 13px/1.2 system-ui,sans-serif; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; gap:5px; }
           .dock button:disabled { opacity:.5;cursor:not-allowed; }
-          .dock button[hidden] { display:none; }
+          .dock button[hidden], .dock[hidden] { display:none; }
+          .creative { background:#0f766e; color:white; }
           .launcher { background:#263743; color:white; }
           .dock .grip,.dock .reset-position { background:transparent;color:#55646d;padding:5px; }
           .dock svg { width:16px;height:16px; }
@@ -178,9 +184,10 @@ export default defineContentScript({
           button.primary { background: #0f766e; color: white; border-color: #0f766e; }
           .notice { color: #64748b; font-size: 12px; margin-top: 10px; }
         </style>
-        <div class="dock" role="toolbar" aria-label="TapNow 插件">
+        <div class="dock" role="toolbar" aria-label="TapNow Companion">
           <button class="grip" title="拖动插件入口" aria-label="拖动插件入口"></button>
-          <button class="launcher" type="button" title="审阅当前聚焦节点">副驾驶</button>
+          <button class="launcher" type="button" title="审阅当前聚焦节点">节点审阅</button>
+          <button class="creative" type="button" title="打开画布摘要、问答和创作工具">副驾驶</button>
           <button class="reset-position" title="恢复入口位置" aria-label="恢复入口位置"></button>
         </div>
         <section class="panel hidden" aria-label="TapNow Companion 审核面板">
@@ -207,6 +214,15 @@ export default defineContentScript({
       }, { signal: lifecycle.signal });
       const launcher = shadow.querySelector<HTMLButtonElement>(".launcher")!;
       const dock = shadow.querySelector<HTMLDivElement>(".dock")!;
+      launcher.hidden = workrally;
+      const creative = shadow.querySelector<HTMLButtonElement>(".creative")!;
+      creative.onclick = async () => {
+        try {
+          const response = await browser.runtime.sendMessage({ type: "tapnow:open-panel" });
+          if (response?.ok) return;
+        } catch { /* The extension may have just been updated. */ }
+        creative.textContent = "请从扩展图标打开";
+      };
       const grip = shadow.querySelector<HTMLButtonElement>(".grip")!;
       const resetPosition = shadow.querySelector<HTMLButtonElement>(".reset-position")!;
       grip.append(createElement(GripVertical));
@@ -479,14 +495,7 @@ export default defineContentScript({
           )}?with_nodes=true&with_connections=true`,
           location.origin
         ).toString();
-        const accessToken = localStorage.getItem("access_token");
-        if (!accessToken) {
-          throw new Error("TapNow 页面没有可用的登录会话。");
-        }
-        const response = await fetch(endpoint, {
-          credentials: "include",
-          headers: { Authorization: `Bearer ${accessToken}` }
-        });
+        const response = await fetch(endpoint);
         if (!response.ok) {
           throw new Error(`TapNow 画布接口 HTTP ${response.status}`);
         }
@@ -503,10 +512,7 @@ export default defineContentScript({
         ).toString();
         let relationsError = "";
         try {
-          const relationsResponse = await fetch(relationsEndpoint, {
-            credentials: "include",
-            headers: { Authorization: `Bearer ${accessToken}` }
-          });
+          const relationsResponse = await fetch(relationsEndpoint);
           if (!relationsResponse.ok) {
             throw new Error(
               `TapNow 节点关系接口 HTTP ${relationsResponse.status}`
@@ -531,7 +537,7 @@ export default defineContentScript({
 
       function focusedReferenceUrls(element: Element | null): string[] {
         if (!element) return [];
-        return [...element.querySelectorAll(
+        return [...element.querySelectorAll<HTMLImageElement>(
           "[data-testid='canvas-node-generation-input-bar'] img"
         )]
           .filter(visible)
@@ -942,11 +948,13 @@ export default defineContentScript({
         };
 
         const apiPrompt = promptValue(apiFocusInfo?.prompt);
+        const runningPrompt = nodeElement?.querySelector<HTMLElement>(".cv2-node-running__prompt");
         const apiOutputText = apiFocusInfo?.text || "";
         const domCurrentPrompt =
           nodeType === "text" ? promptValue(currentNodeText) : "";
         const promptCandidates = [
           { source: "focused-node-input", value: fieldPrompt },
+          { source: "running-node-prompt", value: runningPrompt && visible(runningPrompt) ? promptValue(runningPrompt.innerText) : "" },
           { source: "tapnow-api.node.data.prompt", value: apiPrompt },
           {
             source: "tapnow-api.node.data.text",
@@ -1685,6 +1693,7 @@ export default defineContentScript({
             (response?.result?.requestStats
               ? {
                   ...response.result.requestStats,
+                    model: response.result.model,
                   phase: "completed" as const,
                   timedOut: false
                 }
@@ -1806,7 +1815,7 @@ export default defineContentScript({
       }, { signal: lifecycle.signal });
       let lastRoute = "";
       updateRoute = (url = location.href) => {
-        const { canvasId: canvas, workspace } = companionRoute(url);
+        const { canvasId: canvas, workspace } = dockRoute(url);
         const route = `${new URL(url).pathname}:${canvas || ""}`;
         if (route !== lastRoute) {
           lastRoute = route;
@@ -1824,17 +1833,24 @@ export default defineContentScript({
       updateRoute();
       detectButton.addEventListener("click", () => void detect());
 
-      document.addEventListener("focusin", (event) => {
+      if (!workrally) document.addEventListener("focusin", (event) => {
         rememberActive(event.target as Element | null);
       }, { capture: true, signal: lifecycle.signal });
-      document.addEventListener("pointerdown", (event) => {
+      if (!workrally) document.addEventListener("pointerdown", (event) => {
         rememberActive(event.target as Element | null);
       }, { capture: true, signal: lifecycle.signal });
 
-      void loadCompanionSettings(browser.storage).then(({ settings }) => {
+      const applySettings = async () => {
+        const { settings } = await loadCompanionSettings(browser.storage);
         state.settings = settings;
-        launcher.hidden = !state.settings.enabled;
-      });
+        dock.hidden = !settings.enabled;
+      };
+      void applySettings();
+      const settingsChanged = (_changes: unknown, area: string) => {
+        if (area === "sync") void applySettings();
+      };
+      browser.storage.onChanged.addListener(settingsChanged);
+      lifecycle.signal.addEventListener("abort", () => browser.storage.onChanged.removeListener(settingsChanged));
       loadLauncherPosition();
     };
 
