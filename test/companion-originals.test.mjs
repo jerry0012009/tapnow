@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { collectOriginals, fetchOriginal } from '../entrypoints/sidepanel/lib/originals.js';
+import { BlobReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js/lib/zip-core-custom.js';
+import { collectOriginals, fetchOriginal, originalArchive } from '../entrypoints/sidepanel/lib/originals.js';
 
 const tap = 'https://app.tapnow.media/canvas/example';
 const work = 'https://workrally.qq.com/toolbox/canvas/example';
@@ -36,4 +37,34 @@ test('the original download rejects thumbnail dimensions and preserves larger fi
   const result = await fetchOriginal(work, image);
   assert.equal(result.extension, 'png');
   assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()), payload);
+});
+
+test('WorkRally batches deduplicate across zooms and preserve good files after a failed node', async t => {
+  const previous = globalThis.createImageBitmap;
+  t.after(() => { globalThis.createImageBitmap = previous; });
+  globalThis.createImageBitmap = async () => ({ width: 1600, height: 900, close() {} });
+  const previews = [resized, resized.replace('360x', '1080x'), resized.replace('photo', 'missing'),
+    resized.replace('photo', 'other'), resized + '&extra=1'].map((url, index) => ({ url, node: index + 1, width: 360, height: 202 }));
+  const matched = new Set();
+  const originals = collectOriginals(work, previews, matched);
+  assert.equal(matched.size, 4);
+  assert.equal(originals.length, 3);
+  const requests = t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('missing.png')) return new Response(null, { status: 404 });
+    return new Response(new Uint8Array([url.endsWith('other.png') ? 4 : 1]), { headers: { 'Content-Type': 'image/png' } });
+  });
+  const progress = [];
+  const result = await originalArchive({ url: work, media: { originals } }, index => progress.push(index));
+  assert.deepEqual(progress, [1, 2, 3]);
+  assert.equal(requests.mock.callCount(), 3);
+  assert.deepEqual(result.failures, [3]);
+  assert.equal(result.completed, 2);
+  const reader = new ZipReader(new BlobReader(result.archive), { useWebWorkers: false });
+  const entries = await reader.getEntries();
+  assert.deepEqual(entries.map(entry => entry.filename), ['0001-node1-1600x900.png', '0003-node4-1600x900.png']);
+  for (const [index, entry] of entries.entries()) {
+    const data = await entry.getData(new Uint8ArrayWriter(), { checkSignature: true });
+    assert.deepEqual([...data], [index ? 4 : 1]);
+  }
+  await reader.close();
 });

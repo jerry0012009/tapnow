@@ -1,6 +1,6 @@
 // Adapted from WorkRally Copilot (MIT, see WorkRally-LICENSE.txt).
 // Chrome serializes this function for execution in the active tab's isolated world.
-export function capturePage(expectedUrl, canvasId, archive) {
+export async function capturePage(expectedUrl, canvasId, archive) {
   if (location.href !== expectedUrl) return { error: "页面已切换，请重新读取。" };
   const clean = value => String(value || "").trim()
     .replace(/https?:\/\/[^\s<>]+/gi, url => {
@@ -24,6 +24,7 @@ export function capturePage(expectedUrl, canvasId, archive) {
   let canvas = null;
   let root = document.body;
   const previews = [];
+  let scan = null;
   if (workrally || canvasId) {
     const instances = [...document.querySelectorAll("[data-canvas-instance]")];
     if (instances.length) {
@@ -37,14 +38,94 @@ export function capturePage(expectedUrl, canvasId, archive) {
     const titleField = (!workrally && firstVisible(document, '.ia-tree-row.is-active .ia-tree-title')) ||
       firstVisible(root, titleSelector) || firstVisible(document, titleSelector);
     title = valueOf(titleField) || title;
+    if (archive && workrally) {
+      // React Flow virtualizes nodes. Fit the board first, then visit gaps via the minimap.
+      const flow = firstVisible(root, '.react-flow');
+      if (!flow) return { error: '请等待画布载入后重新备份。' };
+      const toolbar = label => firstVisible(document, `[role="button"][aria-label="${label}"]:not([aria-disabled="true"])`);
+      const toggle = toolbar('缩略图');
+      const openMap = toggle?.getAttribute('aria-pressed') === 'false';
+      const markers = () => [...flow.querySelectorAll('.react-flow__minimap-node')];
+      const position = (x, y) => `${Math.round(x)},${Math.round(y)}`;
+      const visited = new Set();
+      const nodes = new Map();
+      const captured = new Set();
+      const viewport = flow.querySelector('.react-flow__viewport');
+      const current = () => location.href === expectedUrl && flow.isConnected;
+      async function settle() {
+        let stable = 0;
+        let previous = '';
+        for (let tick = 0; tick < 60; tick++) {
+          await new Promise(resolve => setTimeout(resolve, 150));
+          if (!current()) throw new Error('画布已切换，请重新备份。');
+          const images = [...flow.querySelectorAll('.react-flow__node-image img')];
+          const signature = [viewport?.style.transform, markers().length, ...images.map(i => i.currentSrc)].join('|');
+          stable = signature === previous && images.every(i => i.complete) ? stable + 1 : 0;
+          if (tick >= 10 && stable >= 5) break;
+          previous = signature;
+        }
+      }
+      function collect() {
+        for (const node of flow.querySelectorAll(nodeSelector)) {
+          const matrix = new DOMMatrixReadOnly(getComputedStyle(node).transform);
+          const key = position(matrix.e, matrix.f);
+          const id = node.dataset.id || key;
+          const record = nodes.get(id) || { index: nodes.size + 1, image: node.matches('.react-flow__node-image'), found: false };
+          nodes.set(id, record);
+          if (!record.image) {
+            visited.add(key);
+            continue;
+          }
+          for (const image of node.querySelectorAll('[class*="_content_"] > img')) {
+            if (!visible(image) || image.closest('button,[role="button"],[class*="_overlay_"]')) continue;
+            const url = image.currentSrc || image.src;
+            if (!image.naturalWidth || !image.naturalHeight || !url.startsWith('https://zenvideo-pro.gtimg.com/') || url.length > 512) continue;
+            if (captured.has(`${id}:${url}`)) continue;
+            captured.add(`${id}:${url}`);
+            previews.push({ url, node: record.index, selected: node.matches('.selected,[aria-selected="true"]'), width: image.naturalWidth, height: image.naturalHeight });
+            record.found = true;
+          }
+          if (record.found || node.querySelector('[class*="_overlay_"]')) visited.add(key);
+        }
+      }
+      if (openMap) toggle.click();
+      try {
+        collect();
+        toolbar('适配视口')?.click();
+        await settle();
+        collect();
+        const map = markers();
+        const markerKey = el => position(el.getAttribute('x'), el.getAttribute('y'));
+        const missing = map.map(markerKey).filter(key => !visited.has(key));
+        let moved = false;
+        for (const key of missing) {
+          if (visited.has(key)) continue;
+          const marker = markers().find(el => markerKey(el) === key);
+          const rect = marker?.getBoundingClientRect();
+          if (!rect?.width || !rect.height || !current()) continue;
+          marker.dispatchEvent(new MouseEvent('click', { bubbles: true, view: window,
+            clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2 }));
+          moved = true;
+          await settle();
+          collect();
+        }
+        if (moved) {
+          toolbar('适配视口')?.click();
+          await settle();
+          collect();
+        }
+        scan = { total: Math.max(map.length, markers().length), seen: nodes.size, imageNodes: [...nodes.values()].filter(n => n.image).length };
+      } finally {
+        if (openMap && current() && toggle.getAttribute('aria-pressed') === 'true') toggle.click();
+      }
+    }
     const elements = [...root.querySelectorAll(nodeSelector)].filter(visible);
     const selected = elements.filter(el => el.matches('.selected,[aria-selected="true"]'));
-    if (archive) {
+    if (archive && !workrally) {
       for (const [index, node] of elements.entries()) {
         if (!node.matches('.react-flow__node-image')) continue;
         const images = [...node.querySelectorAll('img')].filter(image => visible(image) &&
-          image.naturalWidth && image.naturalHeight && !image.closest('button,[role="button"],.cv2-reference-face,[class*="_overlay_"]') &&
-          (!workrally || image.parentElement.matches('[class*="_content_"]')));
+          image.naturalWidth && image.naturalHeight && !image.closest('button,[role="button"],.cv2-reference-face,[class*="_overlay_"]'));
         if (images.length !== 1) continue;
         const image = images[0];
         const url = image.currentSrc || image.src;
@@ -158,5 +239,5 @@ export function capturePage(expectedUrl, canvasId, archive) {
     output.prepend(summary);
   }
   const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>TapNow Companion 网页快照</title><style>body{max-width:880px;margin:auto;padding:20px;font:16px/1.6 system-ui;overflow-wrap:anywhere}header,pre{white-space:pre-wrap}header{background:#edf6f5;padding:12px}img{max-width:100%}</style>${banner.outerHTML}${output.outerHTML}</html>`;
-  return { title, url: source, capturedAt, searchText: fullText, html, media, previews };
+  return { title, url: source, capturedAt, searchText: fullText, html, media, previews, scan };
 }

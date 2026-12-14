@@ -7,7 +7,7 @@ import {
   readShotlist
 } from "./lib/draft.js";
 import { capturePage } from "./lib/page-context.js";
-import { collectOriginals, fetchOriginal } from "./lib/originals.js";
+import { collectOriginals, fetchOriginal, originalArchive } from "./lib/originals.js";
 import { companionRoute } from "../../utils/tapnow-route";
 import { loadCompanionSettings } from "../../utils/companion-settings";
 import { answerQuestion } from "../../utils/llm";
@@ -20,6 +20,7 @@ const state = {
   context: null,
   contextRevision: 0,
   backups: [],
+  packingId: null,
   activeRequest: null
 };
 
@@ -240,6 +241,7 @@ function renderBackups() {
     const remove = document.createElement("button");
     remove.className = "small-button danger";
     remove.textContent = "删除";
+    remove.disabled = state.packingId === backup.id;
     remove.addEventListener("click", async () => {
       if (!confirm("从本机删除这份快照？")) return;
       await transaction("readwrite", store => store.delete(backup.id));
@@ -249,6 +251,20 @@ function renderBackups() {
     });
     actions.append(view, exportButton, remove);
     item.append(title, meta, actions);
+    if (backup.scan) {
+      const report = document.createElement("div");
+      report.className = "backup-note";
+      report.textContent = scanSummary(backup);
+      if (backup.media.originals.length) {
+        const retry = document.createElement("button");
+        retry.className = "small-button";
+        retry.textContent = "重新打包原图";
+        retry.disabled = !!state.packingId;
+        retry.addEventListener("click", () => downloadAllOriginals(backup));
+        actions.insertBefore(retry, remove);
+      }
+      item.append(report);
+    }
     if (backup.media?.originals?.length) item.append(originalControls(backup));
     list.append(item);
   });
@@ -272,10 +288,8 @@ function originalControls(backup) {
     button.disabled = select.disabled = true;
     setFeedback("正在获取原图并核对尺寸…");
     try {
-      const { blob, width, height, extension } = await fetchOriginal(backup.url, image);
-      const name = `${safeFilename(backup.title)}-node${image.node}-${width}x${height}.${extension}`;
-      await downloadFile(name, blob);
-      setFeedback(`已请求下载原图 ${width}×${height} · ${extension.toUpperCase()} · ${blob.size.toLocaleString()} 字节`);
+      const { width, height, extension, bytes } = await downloadOriginal(backup, image);
+      setFeedback(`已请求下载原图 ${width}×${height} · ${extension.toUpperCase()} · ${bytes.toLocaleString()} 字节`);
     } catch (error) {
       setFeedback(error.name === "Error" ? error.message : "获取原图失败，请检查网络或使用平台下载按钮。", true);
     } finally {
@@ -284,6 +298,51 @@ function originalControls(backup) {
   });
   row.append(select, button);
   return row;
+}
+
+async function downloadOriginal(backup, image) {
+  const { blob, width, height, extension } = await fetchOriginal(backup.url, image);
+  const name = `${safeFilename(backup.title)}-node${image.node}-${width}x${height}.${extension}`;
+  await downloadFile(name, blob);
+  return { width, height, extension, bytes: blob.size };
+}
+
+function scanSummary(backup) {
+  const { total, seen, imageNodes, matched, batch } = backup.scan;
+  const coverage = total ? `已扫描 ${seen}/${total} 个节点` : `已扫描 ${seen} 个节点，未取得全图总数`;
+  const count = `已识别 ${matched}/${imageNodes} 个图片节点，去重后 ${backup.media.originals.length} 张。`;
+  const summary = `${coverage}。${count}`;
+  if (state.packingId === backup.id) return summary + "正在打包，请保持侧栏打开。";
+  if (!batch) return summary + (backup.media.originals.length ? "尚未完成打包。" : "");
+  const failed = batch.failures.length ? `失败节点 ${batch.failures.join("、")}，可单独重试。` : "";
+  return `${summary}已打包 ${batch.completed} 张。${failed}`;
+}
+
+async function downloadAllOriginals(backup) {
+  if (state.packingId) return;
+  state.packingId = backup.id;
+  $("#backupPage").disabled = true;
+  renderBackups();
+  try {
+    const { archive, completed, failures } = await originalArchive(backup, (index, count) => {
+      setStatus("working", `快照已保存，正在获取原图 ${index}/${count}。请保持侧栏打开。`);
+    });
+    if (completed) {
+      const name = `${safeFilename(backup.title)}-WorkRally-${datePart(backup.createdAt)}-originals.zip`;
+      await downloadFile(name, archive);
+    }
+    const total = backup.media.originals.length;
+    const result = completed ? `已请求下载原图 ZIP，已打包 ${completed}/${total} 张。` : "原图获取全部失败，可在卡片中重新打包。";
+    setStatus(failures.length ? "error" : "success", result);
+    backup.scan.batch = { completed, failures };
+    await transaction("readwrite", store => store.put(backup));
+  } catch {
+    setStatus("error", "快照已保存，打包或记录结果失败。请检查下载列表后重试。");
+  } finally {
+    state.packingId = null;
+    $("#backupPage").disabled = false;
+    await refreshBackups();
+  }
 }
 
 function openBackupPreview(backup) {
@@ -387,15 +446,21 @@ async function handleReadPage() {
 
 async function handleBackup() {
   $("#backupPage").disabled = true;
-  setStatus("working", "正在生成当前页面备份…");
+  setStatus("working", "正在扫描页面并生成备份，请保持侧栏打开…");
   try {
     const { previews, ...result } = await capture(true);
-    result.media.originals = collectOriginals(result.url, previews);
+    const matched = new Set();
+    result.media.originals = collectOriginals(result.url, previews, matched);
+    if (result.scan) result.scan.matched = matched.size;
     const backup = { ...result, id: crypto.randomUUID(), createdAt: Date.now() };
     await transaction("readwrite", store => store.put(backup));
     $("#backupSearch").value = "";
     await refreshBackups();
     const { embedded, images, canvases, videos, audios } = backup.media;
+    if (backup.scan && backup.media.originals.length) {
+      await downloadAllOriginals(backup);
+      return;
+    }
     setStatus("success", `已保存。内嵌 ${embedded}/${images + canvases} 张图片或画布，识别到 ${backup.media.originals.length} 个原图链接，省略 ${videos} 视频、${audios} 音频。`);
   } catch (error) {
     if (state.context?.kind === "page") replaceContext(null);

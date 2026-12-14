@@ -1,6 +1,6 @@
 {
   "name": "tapnow-canvas-audit",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "private": true,
   "type": "module",
   "scripts": {
@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@noble/hashes": "2.0.1",
+    "@zip.js/zip.js": "2.27.0",
     "cytoscape": "3.33.1",
     "lucide": "0.468.0",
     "playwright": "1.62.1"
