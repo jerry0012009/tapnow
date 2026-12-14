@@ -1,12 +1,22 @@
 # TapNow Chrome 扩展
 
-最新试用版：[Companion 0.1.21 下载](https://github.com/jerry0012009/tapnow/releases/download/v0.1.21/tapnow-companion-0.1.21-chrome.zip)。
+## Companion 0.1.23 双站候选版
+
+[下载 Chrome ZIP](tapnow-companion-0.1.23-chrome.zip) · [查看实测记录](../docs/COMPANION_WORKRALLY_ACCEPTANCE-0.1.23.md)
+
+按下方步骤安装后，刷新已打开的页面。在 TapNow 工作空间或 WorkRally 无限画布中打开具体画布，选中一个节点，点击浮条「副驾驶」→「读取当前页」。切换节点后重新读取。TapNow 浮条还提供「节点审阅」。
+
+本地简报、镜头草案、交接稿、备份与导出可直接使用。问答和模型检测需要在「设置」中配置模型及 API Key。问答会发送当前上下文，检测可能发送节点文字和图片，服务商可能收费。网页备份保留可读取的文字与静态图片，媒体覆盖情况见快照顶部。
+
+## 历史版本
+
+试用版 [Companion 0.1.21 下载](https://github.com/jerry0012009/tapnow/releases/download/v0.1.21/tapnow-companion-0.1.21-chrome.zip)。
 默认模型 `gpt-6.1-sol`，LLM 和图片素材发送默认启用，不需要勾选；内置发布者授权
 分发的限额试用 Key。点击“检测”才会发送节点文字和图片，可能产生费用。
 已有用户 Key 和自定义模型保留，旧默认模型自动迁移。试用 Key 随安装包可被提取，
 不承诺永久可用。真实账号、真实模型和真站新旧画布仍待本地 PC 验收。
 
-最新本地候选：[Companion 0.1.20](tapnow-companion-0.1.20-chrome.zip)。补修编辑器重绘、
+本地候选：[Companion 0.1.20](tapnow-companion-0.1.20-chrome.zip)。补修编辑器重绘、
 快速画布切换及重挂载/重新注入清理。构建 bundle 和 CfT 原生 MV3 本地回归均通过，
 真实账号/真站验收仍未完成。见 [本轮验收边界](../docs/COMPANION_LOCAL_INTEGRATION_2026-11-12.md)。
 
