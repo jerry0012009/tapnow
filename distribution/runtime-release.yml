@@ -21,9 +21,9 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
           fi
+      - run: npm run extension:zip
       - run: npm test
       - run: npm audit --audit-level=high
-      - run: npm run extension:zip
       - run: node scripts/runtime-channel.mjs
       - uses: actions/upload-artifact@v4
         with:

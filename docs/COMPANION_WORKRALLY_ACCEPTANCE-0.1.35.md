@@ -23,7 +23,8 @@
   - `entrypoints/tapnow.content.ts` 合并 `0.1.34` 的 ACU 深色面板、视频素材处理、创作记忆渲染与 `0.1.27` 的双站路由（`dockRoute`）、WorkRally 隐藏「节点审阅」仅留「副驾驶」侧栏入口（`tapnow:open-panel`）、`readTapNowSnapshot` 同源快照/关系降级、`.cv2-node-running__prompt` 及 `browser.storage.onChanged?.` 守卫。
   - `entrypoints/popup/main.ts` 合并 `0.1.34` 的 ACU 深色分页与 Runtime 原生连接，同时保留「打开侧栏」入口（`#openPanel`）。
 - **分发导出脚本更新**：`scripts/export-runtime-source.mjs` 白名单补充 `companion-public`，确保导出到 `acu-tapnow` 时完整包含 WorkRally 侧栏静态资源与许可证，且继续排除 `.git`、历史包与私钥。
-- **新增集成回归测试**：`test/companion-0135-integration.test.mjs` 校验 `0.1.35` 双版构建产物 manifest（固定 ID、双站匹配、`sidePanel`、`nativeMessaging`、`connect.html`、许可证文件）、`export-runtime-source.mjs` 白名单/排除项与端点校验。
+- **发布工作流与导出顺序修复**：`.github/workflows/release.yml`、`distribution/runtime-release.yml` 及 `docs/RUNTIME_AGENT.md` 均调整为先执行 `npm run extension:zip` 生成并核对 `.output/*/chrome-mv3` 产物，再执行 `npm test` 与 `npm audit --audit-level=high`，确保干净导出目录在无预置 `.output` 时保留全部产物断言并通过。
+- **新增集成回归测试**：`test/companion-0135-integration.test.mjs` 校验 `0.1.35` 双版构建产物 manifest（固定 ID、双站匹配、`sidePanel`、`nativeMessaging`、`connect.html`、许可证文件）、`export-runtime-source.mjs` 白名单/排除项（含导出 `release.yml` 中 `extension:zip` 先于 `npm test` 的顺序断言）与端点校验。
 
 ## 发布包与 SHA-256
 
@@ -45,14 +46,17 @@
 - `TAPNOW_LIFECYCLE=1 npm run companion:test-compat`：通过（原生 MV3 注入、经典/V2 路由、实时编辑、提及、缓存画布、SPA 切换、异步竞态、只读 GET、桌面/移动布局、重绘、快速 A-B-A 失效、后台审阅去重、重挂载与重注入清理；证据在 `artifacts/private/companion-compat/latest-run.json`）。
 - `node scripts/check-backup-flow.mjs international` 与 `node scripts/check-backup-flow.mjs domestic`：双站点均通过（双扩展真实 MV3 注入、新旧画布、分页备份、站点专属媒体 Referer、SHA-256/回读校验、增量复用与跨站来源失效；证据在 `artifacts/private/backup-flow/international` 与 `artifacts/private/backup-flow/domestic`）。
 - `node scripts/runtime-channel.mjs`：校验生成字段与上述两份 ZIP 的 SHA-256 及字节数完全一致（未在 `tapnow` 仓库提交未跟踪的 `runtime-channel.json`）。
+- **干净环境与干净导出复核**：
+  - 清理仓库 `.output` 后依次执行 `npm run extension:zip`（exit 0）→ `npm test`（**111 / 111**，exit 0）→ `node scripts/runtime-channel.mjs`（exit 0，双 ZIP SHA-256 与上表完全一致）。
+  - 通过 `node scripts/export-runtime-source.mjs <EMPTY_TEMP_DIR>` 导出干净目录（导出前无 `.output`），在临时目录依次执行 `npm ci` → `npm run extension:zip`（20/26 文件逐项核对通过）→ `npm test`（**111 / 111**）→ `node scripts/runtime-channel.mjs`（生成双 ZIP SHA-256 与上表完全一致），随后清理临时目录。
 
 ## ACU Runtime 发布路径（待人工触发）
 
 1. 本 PR 合入 `jerry0012009/tapnow` `main` 后，在干净目录运行：
    ```sh
    npm ci
-   npm test
    npm run extension:zip
+   npm test
    node scripts/runtime-channel.mjs
    node scripts/export-runtime-source.mjs <EMPTY_EXPORT_DIR>
    ```

@@ -62,6 +62,10 @@ test("export-runtime-source allowlists companion-public and excludes repo histor
     assert.equal(fs.existsSync(path.join(target, "extension-identities.json")), true);
     assert.equal(fs.existsSync(path.join(target, "docs", "RUNTIME_AGENT.md")), true);
     assert.equal(fs.existsSync(path.join(target, ".github", "workflows", "release.yml")), true);
+    const releaseWorkflow = fs.readFileSync(path.join(target, ".github", "workflows", "release.yml"), "utf8");
+    const zipStepIndex = releaseWorkflow.indexOf("npm run extension:zip");
+    const testStepIndex = releaseWorkflow.indexOf("npm test");
+    assert.ok(zipStepIndex >= 0 && testStepIndex > zipStepIndex);
     assert.equal(fs.existsSync(path.join(target, ".git")), false);
     assert.equal(fs.existsSync(path.join(target, "releases")), false);
     assert.equal(fs.existsSync(path.join(target, "artifacts")), false);

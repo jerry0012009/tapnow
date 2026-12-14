@@ -46,8 +46,8 @@ settings remain editable; manual save exits managed-model mode.
 
 ```sh
 npm ci
-npm test
 npm run extension:zip
+npm test
 node scripts/runtime-channel.mjs
 node scripts/export-runtime-source.mjs EMPTY_DIRECTORY
 ```
