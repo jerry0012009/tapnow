@@ -5,3 +5,5 @@
 cf4895e5d6fb112b2806387f2e1699b1ef355b05b535efaefb8b69e7d375b758  tapnow-companion-0.1.20-chrome.zip
 dbb84fa0860bf46feb739b9fe14cd7d53d0728e5ef78273777041e2529995f14  tapnow-companion-0.1.21-chrome.zip
 f2afaa049690eebc68d7d14c055f4c10fdf5a0590a05a568597f8cb101e5be7c  tapnow-companion-0.1.27-chrome.zip
+cf857c66ba98a81d9e3fa489ab52327ba58b778dc295b7c59d677f81c7cd65ab  tapnow-companion-0.1.35-chrome.zip
+6f0a2944792850d4701260d40bf3df509e88c3bd4891ad6773b4896202931b4e  tapnow-backup-0.1.35-chrome.zip

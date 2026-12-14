@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, normalizeSettings, type ReviewSettings } from "./reviewer";
+import { parseRuntimeConfig } from "./runtime-config";
 
 declare const __TAPNOW_TRIAL_API_KEY__: string;
 
@@ -24,7 +25,7 @@ export async function loadCompanionSettings(
 ): Promise<{ settings: ReviewSettings; apiKey: string }> {
   const [saved, local] = await Promise.all([
     storage.sync.get({ ...DEFAULT_SETTINGS }),
-    storage.local.get({ apiKey: "", companionTrialDefaultsVersion: 0 })
+    storage.local.get({ apiKey: "", companionTrialDefaultsVersion: 0, runtimeConnection: null })
   ]);
   if (local.companionTrialDefaultsVersion !== TRIAL_DEFAULTS_VERSION) {
     const update = {
@@ -43,8 +44,15 @@ export async function loadCompanionSettings(
       ...(local.apiKey ? { apiKey: local.apiKey } : {})
     });
   }
-  return {
-    settings: normalizeSettings(saved),
-    apiKey: String(local.apiKey || "")
-  };
+  const managed = local.runtimeConnection as { settings?: unknown } | null;
+  if (managed) {
+    // Model, endpoint and key are committed together in local storage. Team
+    // rules/image choices continue to use the user's existing settings.
+    try {
+      const config = parseRuntimeConfig(JSON.stringify({ kind: "acu-tapnow-companion", schema: 1,
+        apiKey: local.apiKey, settings: managed.settings }));
+      return { settings: normalizeSettings({ ...saved, ...config.settings, llmEnabled: true }), apiKey: config.apiKey };
+    } catch { throw new Error("ACU 接入配置无效，请在 Runtime 重新接入"); }
+  }
+  return { settings: normalizeSettings(saved), apiKey: String(local.apiKey || "") };
 }

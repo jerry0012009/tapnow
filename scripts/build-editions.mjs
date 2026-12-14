@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { BlobReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js";
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 const command = process.argv[2] || "build";
@@ -13,20 +15,28 @@ for (const edition of editions) {
   if (result.status !== 0) process.exit(result.status || 1);
   if (command === "zip") {
     const archive = `.output/${edition}/${pkg.name}-${pkg.version}-chrome.zip`;
-    const extract = args => {
-      const result = spawnSync("unzip", args, { maxBuffer: 32 * 1024 * 1024 });
-      if (result.status !== 0) throw new Error(`Cannot inspect ${archive}: ${result.stderr}`);
-      return result.stdout;
-    };
-    const manifest = JSON.parse(extract(["-p", archive, "manifest.json"]));
-    if (manifest.version !== pkg.version) throw new Error("Release version mismatch");
-    // Publish only the ZIP just built, and compare every entry with the build output.
-    const files = extract(["-Z", "-1", archive]).toString().trim().split("\n").filter(name => !name.endsWith("/"));
-    for (const file of files) {
-      const actual = extract(["-p", archive, file]);
-      if (!actual.equals(readFileSync(path.join(`.output/${edition}/chrome-mv3`, file)))) {
-        throw new Error(`Stale release entry: ${file}`);
+    const reader = new ZipReader(new BlobReader(new Blob([readFileSync(archive)])));
+    let fileCount = 0;
+    try {
+      const entries = (await reader.getEntries()).filter(entry => !entry.directory);
+      const manifestEntry = entries.find(entry => entry.filename === "manifest.json");
+      if (!manifestEntry) throw new Error(`Missing manifest.json in ${archive}`);
+      const manifest = JSON.parse(Buffer.from(await manifestEntry.getData(new Uint8ArrayWriter())).toString("utf8"));
+      if (manifest.version !== pkg.version) throw new Error("Release version mismatch");
+      const identity = JSON.parse(readFileSync("extension-identities.json", "utf8"))[edition];
+      const derivedID = [...createHash("sha256").update(Buffer.from(manifest.key || "", "base64")).digest("hex").slice(0, 32)]
+        .map(c => String.fromCharCode(97 + parseInt(c, 16))).join("");
+      if (manifest.key !== identity.key || derivedID !== identity.id) throw new Error("ZIP extension identity mismatch");
+      // Publish only the ZIP just built, and compare every entry with the build output.
+      for (const entry of entries) {
+        const actual = Buffer.from(await entry.getData(new Uint8ArrayWriter()));
+        if (!actual.equals(readFileSync(path.join(`.output/${edition}/chrome-mv3`, entry.filename)))) {
+          throw new Error(`Stale release entry: ${entry.filename}`);
+        }
+        fileCount++;
       }
+    } finally {
+      await reader.close();
     }
     const releaseDir = process.env.TAPNOW_TRIAL_KEY_FILE
       ? "artifacts/private/trial-releases"
@@ -34,6 +44,6 @@ for (const edition of editions) {
     mkdirSync(releaseDir, { recursive: true });
     const target = `${releaseDir}/tapnow-${edition}-${pkg.version}-chrome.zip`;
     copyFileSync(archive, target);
-    console.log(`Release ZIP checked against ${files.length} build files: ${target}`);
+    console.log(`Release ZIP checked against ${fileCount} build files: ${target}`);
   }
 }
