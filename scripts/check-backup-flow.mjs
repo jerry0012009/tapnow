@@ -80,7 +80,7 @@ try {
   await source.goto("https://app.tapnow.media.example.com/canvas/" + canvas, { waitUntil: "load" });
   assert.equal(await source.locator("#tapnow-backup-host, #tapnow-companion-host").count(), 0);
   const backupButton = source.locator("#tapnow-backup-host").getByRole("button", { name: "备份此画布", exact: true });
-  const companionButton = source.locator("#tapnow-companion-host").getByRole("button", { name: "副驾驶", exact: true });
+  const companionButton = source.locator("#tapnow-companion-host").getByRole("button", { name: "节点审阅", exact: true });
   await source.goto(`${origin}/canvas/${canvas}?classic=1`);
   await backupButton.waitFor();
   await companionButton.waitFor();

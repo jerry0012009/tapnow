@@ -1,6 +1,11 @@
 import { browser } from "wxt/browser";
-import { createElement, GripVertical, RotateCcw } from "lucide";
+import { createElement, GripVertical, RotateCcw, X, ScanLine, Sparkles } from "lucide";
+import acuTheme from "../viewer/acu-theme.css?inline";
+import panelStyle from "../utils/companion-panel.css?inline";
+import { parseCreativeMemory, creativeMemoryMarkup } from "../utils/creative-memory";
 import { companionRoute } from "../utils/tapnow-route";
+import { TAPNOW_MATCHES } from "../utils/tapnow-site";
+import { isVideoMaterial, videoDraftIdentity } from "../utils/video";
 import { loadCompanionSettings } from "../utils/companion-settings";
 import {
   canvasRoot,
@@ -47,6 +52,16 @@ import {
 } from "../utils/limits";
 
 interface LlmResponse {
+  creativeMemory?: ReviewDraft["creativeMemory"];
+  videoEvidence?: Array<{
+    materialId: string;
+    url: string;
+    frameCount: number;
+    sampledTimestamps: string[];
+    audio?: NonNullable<ReviewDraft["videoMaterials"]>[number]["audio"];
+    error?: string;
+    omittedFrames?: number;
+  }>;
   ok: boolean;
   error?: string;
   diagnostics?: LlmRequestDiagnostics;
@@ -82,7 +97,7 @@ interface LlmResponse {
 type ActiveField = HTMLTextAreaElement | HTMLInputElement | HTMLElement;
 
 export default defineContentScript({
-  matches: ["https://app.tapnow.ai/*", "https://app.tapnow.media/*", "https://workrally.qq.com/*"],
+  matches: [...TAPNOW_MATCHES, "https://workrally.qq.com/*"],
   runAt: "document_idle",
   main(ctx) {
     const workrally = location.origin === "https://workrally.qq.com";
@@ -96,7 +111,7 @@ export default defineContentScript({
       updateRoute();
       if (
         !dockRoute(location.href).workspace ||
-        document.getElementById("tapnow-dual-companion-host")
+        document.getElementById("tapnow-companion-host")
       ) {
         return;
       }
@@ -141,50 +156,11 @@ export default defineContentScript({
       };
 
       const host = document.createElement("div");
-      host.id = "tapnow-dual-companion-host";
+      host.id = "tapnow-companion-host";
       const shadow = host.attachShadow({ mode: "open" });
       shadow.innerHTML = `
-        <style>
-          :host { all: initial; position:fixed; inset:0; width:100%; height:100%; margin:0; padding:0; border:0; background:transparent; pointer-events:none; z-index:2147483647; }
-          .dock { position:fixed; right:20px; bottom:190px; display:flex; align-items:center; gap:5px; max-width:calc(100vw - 16px); padding:5px; border:1px solid #bdc9cf; border-radius:8px; background:#fff; box-shadow:0 3px 12px #17212b26; pointer-events:auto; z-index:2; }
-          .dock button { border:0; border-radius:5px; min-height:34px; padding:6px 9px; font:600 13px/1.2 system-ui,sans-serif; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; gap:5px; }
-          .dock.coexisting { bottom:min(250px, calc(100vh - 56px)); }
-          .dock button:disabled { opacity:.5;cursor:not-allowed; }
-          .dock button[hidden], .dock[hidden] { display:none; }
-          .creative { background:#0f766e; color:white; }
-          .launcher { background:#263743; color:white; }
-          .dock .grip,.dock .reset-position { background:transparent;color:#55646d;padding:5px; }
-          .dock svg { width:16px;height:16px; }
-          .dock .grip { cursor:grab;touch-action:none;user-select:none; }
-          .dock .grip.dragging { cursor:grabbing; }
-          .panel { pointer-events:auto; }
-          .panel { position: fixed; top: 16px; right: 16px; bottom: 16px; width: min(400px, calc(100vw - 32px)); z-index: 2147483646; display: flex; flex-direction: column; background: #f8fafc; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 10px; box-shadow: 0 18px 50px rgba(15, 23, 42, .28); font: 14px/1.45 system-ui, -apple-system, sans-serif; }
-          .hidden { display: none; }
-          .header { display: flex; align-items: center; justify-content: space-between; padding: 16px; border-bottom: 1px solid #e2e8f0; }
-          .header strong { font-size: 16px; }
-          .close { border: 0; background: transparent; color: #475569; font-size: 20px; cursor: pointer; }
-          .body { overflow: auto; padding: 16px; }
-          .meta { color: #64748b; font-size: 12px; margin-bottom: 12px; word-break: break-all; }
-          .label { color: #475569; font-size: 12px; font-weight: 700; margin: 14px 0 6px; }
-          .prompt, .context { white-space: pre-wrap; overflow-wrap: anywhere; background: white; border: 1px solid #e2e8f0; border-radius: 7px; padding: 10px; margin: 0; }
-          .prompt { max-height: 150px; overflow: auto; }
-          .context { max-height: 110px; overflow: auto; color: #475569; }
-          .materials { color: #475569; font-size: 12px; }
-          .issue { border-left: 4px solid #f59e0b; background: #fffbeb; padding: 9px 10px; margin: 8px 0; border-radius: 5px; }
-          .issue.block { border-left-color: #dc2626; background: #fef2f2; }
-          .issue.allow { border-left-color: #16a34a; background: #f0fdf4; }
-          .issue strong { display: block; margin-bottom: 2px; }
-          .suggestion { color: #334155; margin: 7px 0; }
-          .llm { border-top: 1px solid #e2e8f0; margin-top: 14px; padding-top: 4px; }
-          .debug { margin-top: 14px; border-top: 1px solid #e2e8f0; padding-top: 10px; color: #64748b; font-size: 12px; }
-          .debug summary { cursor: pointer; font-weight: 700; }
-          .debug pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; margin: 8px 0 0; padding: 8px; background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; font: 11px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; color: #334155; }
-          .footer { display: flex; gap: 8px; padding: 14px 16px; border-top: 1px solid #e2e8f0; }
-          button.action { flex: 1; min-height: 38px; border: 1px solid #cbd5e1; border-radius: 7px; cursor: pointer; font: 600 13px system-ui, sans-serif; }
-          button.primary { background: #0f766e; color: white; border-color: #0f766e; }
-          .notice { color: #64748b; font-size: 12px; margin-top: 10px; }
-        </style>
-        <div class="dock" role="toolbar" aria-label="TapNow Companion">
+        <style>${acuTheme}\n${panelStyle}</style>
+        <div class="dock" role="toolbar" aria-label="TapNow 插件">
           <button class="grip" title="拖动插件入口" aria-label="拖动插件入口"></button>
           <button class="launcher" type="button" title="审阅当前聚焦节点">节点审阅</button>
           <button class="creative" type="button" title="打开画布摘要、问答和创作工具">副驾驶</button>
@@ -192,8 +168,8 @@ export default defineContentScript({
         </div>
         <section class="panel hidden" aria-label="TapNow Companion 审核面板">
           <header class="header">
-            <strong>当前节点检测</strong>
-            <button class="close" type="button" aria-label="关闭">×</button>
+            <div class="acu-brand"><span class="acu-mark" aria-hidden="true">A</span><div><span class="acu-wordmark">ACU 副驾驶</span><span class="acu-edition">当前节点检测</span></div></div>
+            <button class="close" type="button" aria-label="关闭" title="关闭"></button>
           </header>
           <div class="body"></div>
           <footer class="footer">
@@ -216,12 +192,11 @@ export default defineContentScript({
       const dock = shadow.querySelector<HTMLDivElement>(".dock")!;
       launcher.hidden = workrally;
       const creative = shadow.querySelector<HTMLButtonElement>(".creative")!;
-      const creativeLabel = () => dock.classList.contains("coexisting") ? "双站副驾驶" : "副驾驶";
       creative.onclick = async () => {
         try {
           const response = await browser.runtime.sendMessage({ type: "tapnow:open-panel" });
           if (response?.ok) {
-            creative.textContent = creativeLabel();
+            creative.textContent = "副驾驶";
             return;
           }
         } catch { /* The extension may have just been updated. */ }
@@ -236,6 +211,9 @@ export default defineContentScript({
       const close = shadow.querySelector<HTMLButtonElement>(".close")!;
       const closeAction = shadow.querySelector<HTMLButtonElement>(".close-action")!;
       const detectButton = shadow.querySelector<HTMLButtonElement>(".detect")!;
+      close.append(createElement(X));
+      detectButton.prepend(createElement(ScanLine));
+      launcher.prepend(createElement(Sparkles));
 
       function textOf(element: Element | null | undefined): string {
         const candidate = element as (Element & { value?: string }) | null | undefined;
@@ -1083,6 +1061,8 @@ export default defineContentScript({
         }
         if (nodeElement) {
           for (const image of [...nodeElement.querySelectorAll("img")]) {
+            // Video-node thumbnails and reference strips are not video outputs.
+            if (nodeType === "video") continue;
             if (
               !visible(image) ||
               image.naturalWidth < 64 ||
@@ -1103,6 +1083,7 @@ export default defineContentScript({
         }
 
         const imageMaterials: NonNullable<ReviewDraft["imageMaterials"]> = [];
+        const videoMaterials: NonNullable<ReviewDraft["videoMaterials"]> = [];
         const seenImages = new Set<string>();
         const addImageMaterial = async (candidate: {
           url: string;
@@ -1114,8 +1095,19 @@ export default defineContentScript({
           sourceTitle?: string | null;
           role: string;
         }) => {
-          if (imageMaterials.length >= MAX_REVIEW_IMAGE_MATERIALS) return null;
           const url = sourceImageUrl(candidate.url).slice(0, 2_000);
+          if (isVideoMaterial(url, candidate.sourceNodeType)) {
+            if (!videoMaterials.some(video => video.url === url) && videoMaterials.length < 8) {
+              videoMaterials.push({
+                materialId: `video-${videoMaterials.length + 1}`,
+                url,
+                sourceNodeId: candidate.sourceNodeId,
+                role: candidate.role === "focused-node-output" ? "focused-video-output-unbound" : "upstream-video-reference"
+              });
+            }
+            return null;
+          }
+          if (imageMaterials.length >= MAX_REVIEW_IMAGE_MATERIALS) return null;
           const imageKey = imageIdentity(url);
           if (!/^https?:\/\//i.test(url) || seenImages.has(imageKey)) return null;
           seenImages.add(imageKey);
@@ -1166,6 +1158,20 @@ export default defineContentScript({
             role: "focused-node-output"
           });
         }
+        // A DOM image-reference strip can omit upstream video inputs entirely.
+        for (const info of incomingInfos) {
+          for (const media of info.media) {
+            if (isVideoMaterial(media.url, info.nodeType)) {
+              await addImageMaterial({
+                ...media,
+                sourceNodeId: info.id,
+                sourceNodeType: info.nodeType,
+                sourceTitle: info.title,
+                role: "upstream-reference"
+              });
+            }
+          }
+        }
         const referenceBindings = buildReferenceBindings(
           prompt,
           referenceSources
@@ -1198,6 +1204,10 @@ export default defineContentScript({
             continue;
           }
           if (info.media.length) {
+            if (info.media.some(media => isVideoMaterial(media.url, info.nodeType))) {
+              upstreamSummaryParts.push(`[引用视频 ${info.id}${info.title ? ` / ${info.title}` : ""}]`);
+              continue;
+            }
             const referenceNumber = referenceNumberByNodeId.get(info.id);
             upstreamSummaryParts.push(
               `[引用图片${referenceNumber ? ` Image ${referenceNumber}` : ""} ${info.id}${info.title ? ` / ${info.title}` : ""}]`
@@ -1218,6 +1228,7 @@ export default defineContentScript({
           textMaterials,
           textMaterialSources,
           imageMaterials,
+          videoMaterials,
           nodeInfo: apiFocusInfo,
           incomingNodes: incomingInfos,
           incomingConnections,
@@ -1359,7 +1370,9 @@ export default defineContentScript({
             ? `${captureErrors.length ? captureErrors.join(" ") + " " : ""}图片仅在本地完成预检；点击“检测”才会按总请求预算发送。${payloadStats.omittedCount ? ` 有 ${payloadStats.omittedCount} 项因预算未发送。` : ""}`
             : "正在本地准备图片；此过程不会调用 LLM。"
           : "点击“检测”才会调用 LLM；当前未开启图片发送，只传图片元数据。";
+        const videoNotice = draft.videoMaterials?.length ? `视频 ${draft.videoMaterials.length} 项 · ${state.settings.llmIncludeImages ? "采样画面与音轨" : "画面发送已关闭"}` : "";
         const debugInfo = {
+          creativeMemory: draft.creativeMemory || { status: "not_requested", references: [] },
           canvasId: draft.canvasId || null,
           nodeId: draft.nodeId || null,
           nodeType: draft.nodeType || null,
@@ -1377,6 +1390,7 @@ export default defineContentScript({
           outgoingConnections: draft.outgoingConnections || [],
           referenceBindings: draft.referenceBindings || [],
           snapshot: draft.snapshot || null,
+          videos: (draft.videoMaterials || []).map(({ frames, ...video }) => ({ ...video, frameCount: frames?.length || video.preparedFrameCount || 0 })),
           images: (draft.imageMaterials || []).map((image) => ({
             materialId: image.materialId || null,
             url: image.url,
@@ -1477,9 +1491,11 @@ export default defineContentScript({
           <div class="context">${escapeHtml(draft.upstreamSummary || "未检测到可见上下文")}</div>
           <div class="label">素材</div>
           <div class="materials">${materialSummary}</div>
+          ${videoNotice ? `<div class="notice">${escapeHtml(videoNotice)}</div>` : ""}
           <div class="label">检查结果</div>
           ${issueHtml}
           ${llmHtml}
+          ${creativeMemoryMarkup(draft.creativeMemory)}
           ${suggestionsHtml}
           <div class="notice">${imageNotice}</div>
           <details class="debug">
@@ -1494,7 +1510,7 @@ export default defineContentScript({
         draft: ReviewDraft,
         clientRequestId: string
       ): Promise<LlmResponse> {
-        const timeoutMs = LLM_REQUEST_TIMEOUT_MS + 53_000;
+        const timeoutMs = LLM_REQUEST_TIMEOUT_MS + (draft.videoMaterials?.length ? 235_000 : 53_000);
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
@@ -1656,10 +1672,26 @@ export default defineContentScript({
         state.pendingTimer = setInterval(refreshPendingState, 1_000);
         try {
           const response = await sendLlmReview(draft, clientRequestId);
+          if (response?.creativeMemory) draft.creativeMemory = parseCreativeMemory(response.creativeMemory);
+          if (Array.isArray(response?.videoEvidence)) {
+            for (const video of draft.videoMaterials || []) {
+              const evidence = response.videoEvidence.find((item: any) => item.materialId === video.materialId && item.url === video.url);
+              if (evidence) {
+                Object.assign(video, {
+                  audio: evidence.audio,
+                  error: evidence.error,
+                  omittedFrames: evidence.omittedFrames,
+                  preparedFrameCount: evidence.frameCount,
+                  sampledTimestamps: evidence.sampledTimestamps
+                });
+              }
+            }
+          }
           const current = await getDraft(false);
           if (current.nodeId !== draft.nodeId || current.canvasId !== draft.canvasId ||
               current.prompt !== draft.prompt || JSON.stringify(current.referenceBindings) !== JSON.stringify(draft.referenceBindings) ||
-              JSON.stringify(current.imageMaterials?.map(i => i.url)) !== JSON.stringify(draft.imageMaterials?.map(i => i.url))) {
+              JSON.stringify(current.imageMaterials?.map(i => i.url)) !== JSON.stringify(draft.imageMaterials?.map(i => i.url)) ||
+              videoDraftIdentity(current) !== videoDraftIdentity(draft)) {
             if (sequence === state.reviewSequence) render(current, reviewDraft(current, state.settings), null, "输入或素材已变化，请重新审阅。", false);
             return;
           }
@@ -1790,12 +1822,6 @@ export default defineContentScript({
       }, { signal: lifecycle.signal });
       let lastRoute = "";
       updateRoute = (url = location.href) => {
-        // The separate TapNow-only extension uses the original host and dock position.
-        const coexisting = !workrally && !!document.getElementById("tapnow-companion-host");
-        if (dock.classList.contains("coexisting") !== coexisting) {
-          dock.classList.toggle("coexisting", coexisting);
-          creative.textContent = creativeLabel();
-        }
         const { canvasId: canvas, workspace } = dockRoute(url);
         const route = `${new URL(url).pathname}:${canvas || ""}`;
         if (route !== lastRoute) {
@@ -1830,8 +1856,8 @@ export default defineContentScript({
       const settingsChanged = (_changes: unknown, area: string) => {
         if (area === "sync") void applySettings();
       };
-      browser.storage.onChanged.addListener(settingsChanged);
-      lifecycle.signal.addEventListener("abort", () => browser.storage.onChanged.removeListener(settingsChanged));
+      browser.storage.onChanged?.addListener(settingsChanged);
+      lifecycle.signal.addEventListener("abort", () => browser.storage.onChanged?.removeListener(settingsChanged));
       loadLauncherPosition();
     };
 

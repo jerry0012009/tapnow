@@ -8,7 +8,7 @@ if (target === process.cwd() || target.startsWith(process.cwd() + path.sep)) thr
 if (existsSync(target) && readdirSync(target).length) throw new Error("Destination must be empty");
 mkdirSync(target, { recursive: true });
 // Explicit allowlist: no Git history, example canvases, credentials or old ZIPs.
-for (const name of [".gitignore", "package.json", "package-lock.json", "wxt.config.ts", "extension-identities.json", "tsconfig.backup.json", "entrypoints", "editions", "utils", "viewer", "test", "scripts", "distribution"]) {
+for (const name of [".gitignore", "package.json", "package-lock.json", "wxt.config.ts", "extension-identities.json", "tsconfig.backup.json", "companion-public", "entrypoints", "editions", "utils", "viewer", "test", "scripts", "distribution"]) {
   cpSync(name, path.join(target, name), { recursive: true });
 }
 mkdirSync(path.join(target, "docs"));

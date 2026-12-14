@@ -177,7 +177,7 @@ try {
       else await route.fulfill({ status, json: payload ?? (relations ? { data: { relations: {} } } : { code: 0, data: direct ? graph(id) : { canvas: graph(id) } }) });
     } else await route.fulfill({ contentType: "text/html", body: fixture(url.pathname.startsWith("/p/")) });
   });
-  const host = page.locator("#tapnow-dual-companion-host");
+  const host = page.locator("#tapnow-companion-host");
   const panel = host.locator(".panel");
   async function draft() {
     return JSON.parse(await host.locator(".debug pre").first().textContent());
@@ -215,7 +215,7 @@ try {
       await page.locator("textarea").fill("UPDATED-BEFORE-REVIEW");
     }
     await host.locator(".detect").click();
-    await page.waitForFunction(() => !document.querySelector("#tapnow-dual-companion-host").shadowRoot.querySelector(".detect").disabled);
+    await page.waitForFunction(() => !document.querySelector("#tapnow-companion-host").shadowRoot.querySelector(".detect").disabled);
     if (process.env.TAPNOW_BUNDLE_HARNESS) {
       const sent = await page.evaluate(() => globalThis.fixtureRequests.at(-1));
       assert(JSON.stringify(sent).includes("UPDATED-BEFORE-REVIEW"));
@@ -374,6 +374,7 @@ try {
       globalThis.fixtureRequests = [];
       globalThis.fetch = async (url, options) => {
         if (!String(url).startsWith("https://api.acucompute.com/")) throw new Error("External fetch blocked by fixture");
+        if (String(url).endsWith("/private-acu/creative-assist")) return new Response(JSON.stringify({ status: "ready", supplement: "Preserve the specified product identity.", references: [{ id: "fixture-memory", name: "Identity", quote: "Preserve product identity during scene integration." }] }), { headers: { "Content-Type": "application/json" } });
         globalThis.fixtureRequests.push(JSON.parse(options.body));
         return new Response(JSON.stringify({ output_text: JSON.stringify({ decision: "allow", summary: "FIXTURE-REVIEW-OK", issues: [], suggestions: [] }) }), { headers: { "Content-Type": "application/json" } });
       };
@@ -387,16 +388,10 @@ try {
     await panel.getByText("FIXTURE-REVIEW-OK", { exact: true }).waitFor();
     assert.equal(await worker.evaluate(() => globalThis.fixtureRequests.length), 1, "one click must send one background review");
     await host.locator(".close-action").click();
-    await page.evaluate(() => {
-      document.querySelector("#tapnow-dual-companion-host").remove();
-      const legacy = document.createElement("div");
-      legacy.id = "tapnow-companion-host";
-      document.body.append(legacy);
-    });
+    await page.evaluate(() => document.querySelector("#tapnow-companion-host").remove());
     await host.waitFor();
-    assert.equal(await host.locator(".creative").innerText(), "双站副驾驶");
-    await page.locator("#tapnow-companion-host").evaluate(el => el.remove());
-    await host.getByText("副驾驶", { exact: true }).waitFor();
+    assert.equal(await host.locator(".launcher").count(), 1);
+    assert.equal(await host.locator(".creative").count(), 1);
     await page.locator("textarea").click();
     await open();
     await host.locator(".detect").click();

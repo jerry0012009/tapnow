@@ -1,5 +1,11 @@
 # TapNow Chrome 扩展
 
+## Companion & Backup 0.1.35 双站 + ACU Runtime 整合版
+
+[下载 Companion Chrome ZIP](tapnow-companion-0.1.35-chrome.zip) · [下载 Backup Chrome ZIP](tapnow-backup-0.1.35-chrome.zip) · [查看整合与回归验收记录](../docs/COMPANION_WORKRALLY_ACCEPTANCE-0.1.35.md)
+
+将单站 `0.1.34`（来自 `jerry0012009/acu-tapnow` tag `v0.1.34`）的全部功能并入当前双站 `0.1.27`：保留固定 Runtime 扩展 ID、TapNow 国际/国内站与 WorkRally 双站兼容、WorkRally 侧栏与原图 ZIP 备份能力，同时整合 ACU Runtime 原生连接（`connect.html` / `com.acucompute.tapnow`）、ACU 深色界面与设置分页、创作记忆召回、视频素材本地抽帧与音频证据（`com.acucompute.video`）以及跨站/分页备份流。不包含任何试用 Key。Windows 自动化单元测试（111/111）、UI 检查、视口快照回放、MV3 兼容与生命周期回归、国际/国内备份流均通过；真实登录画布、付费模型及 ACU Runtime 实机加载仍待人工验收，边界见验收记录。
+
 ## Companion 0.1.27 双站版
 
 [下载 Chrome ZIP](tapnow-companion-0.1.27-chrome.zip) · [查看兼容性与视口快照回归](../docs/COMPANION_WORKRALLY_ACCEPTANCE-0.1.27.md)
