@@ -1,7 +1,7 @@
-import { parseRuntimeConfig } from "./runtime-config";
+import { parseRuntimeSettings } from "./runtime-config";
 
 const HOST = "com.acucompute.tapnow";
-
+const receipt = /^[a-f0-9]{64}$/;
 interface NativeAPI {
   sendNativeMessage(host: string, message: unknown): Promise<any>;
   getManifest(): { version: string };
@@ -11,63 +11,97 @@ interface LocalStorage {
   set(value: Record<string, unknown>): Promise<void>;
 }
 
-export async function connectRuntime(edition: "backup" | "companion", runtime: NativeAPI, storage: LocalStorage): Promise<void> {
+async function send(runtime: NativeAPI, message: Record<string, unknown>) {
+  const reply = await runtime.sendNativeMessage(HOST, { ...message, version: runtime.getManifest().version })
+    .catch(() => { throw new Error("请启动或更新 ACU Runtime 桌面应用，然后点击连接。"); });
+  if (!reply?.ok) {
+    const detail = String(reply?.error || "");
+    if (detail === "invalid native message") throw new Error("请在 ACU Runtime 的应用更新中安装支持一键连接的版本。");
+    if (/已过期|暂不可连接|请先打开/.test(detail)) throw new Error("请启动或更新 ACU Runtime，完成登录后点击连接。");
+    throw new Error(detail || "本机连接失败，请检查 Runtime 是否已启动。");
+  }
+  return reply;
+}
+
+export async function connectRuntime(edition: "backup" | "companion", runtime: NativeAPI, storage: LocalStorage, explicit = true) {
   const version = runtime.getManifest().version;
-  // Retry a saved acknowledgement without requesting or writing the key again.
-  const previous = await storage.get(["runtimePendingReceipt", "runtimeConnection", "apiKey"]);
-  const savedReceipt = previous.runtimePendingReceipt as { grant?: unknown; version?: unknown } | undefined;
-  if (savedReceipt?.version === version && typeof savedReceipt.grant === "string") {
-    if (edition === "companion") parseRuntimeConfig(JSON.stringify({ kind: "acu-tapnow-companion", schema: 1,
-      apiKey: previous.apiKey, settings: previous.runtimeConnection?.settings }));
-    const acknowledged = await runtime.sendNativeMessage(HOST, { action: "ack", grant: savedReceipt.grant, version, success: true });
-    if (acknowledged?.ok) {
+  const saved = await storage.get(["runtimePendingReceipt", "runtimeConnection", "runtimeBackupGrant", "runtimeBackupVersion", "apiKey"]);
+  const pending = saved.runtimePendingReceipt;
+  const previous = edition === "companion" ? saved.runtimeConnection : { version: saved.runtimeBackupVersion, grant: saved.runtimeBackupGrant };
+  const valid = previous?.version === version && receipt.test(previous?.grant);
+  const managed = edition === "companion" && previous?.managed === true;
+  const acknowledge = (grant: string) => send(runtime, edition === "companion" ? { action: "commit", grant } : { action: "ack", grant, success: true });
+  if (valid && pending?.version === version && pending.grant === previous.grant && (managed || edition === "backup")) {
+    try {
+      if (managed) parseRuntimeSettings(previous.settings);
+      await acknowledge(pending.grant);
       await storage.set({ runtimePendingReceipt: null });
       return;
-    }
+    } catch { /* A restart or a new explicit pairing may supersede this receipt. */ }
   }
-  const reply = await runtime.sendNativeMessage(HOST, { action: "connect", version,
-    ...(savedReceipt?.version === version && typeof savedReceipt.grant === "string" ? { grant: savedReceipt.grant } : {}) });
-  if (reply?.ok && reply.confirmed === true) {
-    if (edition === "companion") {
-      const current = await storage.get(["apiKey", "runtimeConnection"]);
-      if (current.runtimeConnection?.version !== version || current.runtimeConnection?.grant !== reply.grant) throw new Error("本机配置或浏览器目录已改变，请在 Runtime 重新接入");
-      parseRuntimeConfig(JSON.stringify({kind:"acu-tapnow-companion",schema:1,apiKey:current.apiKey,settings:current.runtimeConnection.settings}));
-    } else {
-      const current = await storage.get(["runtimeBackupVersion", "runtimeBackupGrant"]);
-      if (current.runtimeBackupVersion !== version || current.runtimeBackupGrant !== reply.grant) throw new Error("本机配置或浏览器目录已改变，请在 Runtime 重新接入");
+  const reply = edition === "companion"
+    ? await send(runtime, { action: explicit ? "pair" : "restore", ...(!explicit && valid && managed ? { grant: previous.grant } : {}) })
+    : await send(runtime, { action: "connect" });
+  if (typeof reply.grant !== "string" || !receipt.test(reply.grant)) throw new Error("接入回复无效，请更新 ACU Runtime。");
+  const grant = reply.grant;
+  if (reply.confirmed) {
+    if (reply.config != null || reply.apiKey != null) throw new Error("接入回复无效，请更新 ACU Runtime。");
+    if (!valid || previous.grant !== grant || (edition === "companion" && !managed)) throw new Error("请点击连接，使用 Runtime 当前账号。");
+    if (managed && JSON.stringify(parseRuntimeSettings(previous.settings)) !== JSON.stringify(parseRuntimeSettings(reply.settings))) {
+      throw new Error("模型配置已改变，请点击连接。");
     }
+    if (pending) await storage.set({ runtimePendingReceipt: null });
     return;
   }
-  if (!reply?.ok || typeof reply.grant !== "string" || !/^[a-f0-9]{64}$/.test(reply.grant)) {
-    throw new Error(typeof reply?.error === "string" ? reply.error : "请先在 ACU Runtime 点击接入");
-  }
-  let committed = false;
   try {
-    const receipt = { grant: reply.grant, version };
-    if (edition === "companion") {
-      const config = parseRuntimeConfig(JSON.stringify(reply.config));
-      await storage.set({ apiKey: config.apiKey, companionTrialDefaultsVersion: 1,
-        runtimeConnection: { settings: config.settings, version, grant: reply.grant }, runtimePendingReceipt: receipt });
-      const check = await storage.get(["apiKey", "runtimeConnection", "runtimePendingReceipt"]);
-      if (check.apiKey !== config.apiKey || check.runtimeConnection?.settings?.llmBaseUrl !== config.settings.llmBaseUrl ||
-          check.runtimeConnection?.settings?.llmModel !== config.settings.llmModel ||
-          check.runtimeConnection?.settings?.llmProtocol !== config.settings.llmProtocol ||
-          check.runtimePendingReceipt?.grant !== reply.grant) throw new Error("配置回读未通过");
-    } else {
-      if (reply.config != null) throw new Error("备份插件不接收模型凭据");
-      await storage.set({ runtimePendingReceipt: receipt, runtimeBackupVersion: version, runtimeBackupGrant: reply.grant });
-      const check = await storage.get(["runtimePendingReceipt"]);
-      if (check.runtimePendingReceipt?.grant !== reply.grant) throw new Error("配置回读未通过");
-    }
-    committed = true;
+    if (reply.config != null || reply.apiKey != null) throw new Error();
+    const runtimePendingReceipt = { grant, version };
+    const settings = edition === "companion" ? parseRuntimeSettings(reply.settings) : undefined;
+    await storage.set(edition === "companion" ? {
+      apiKey: "", companionTrialDefaultsVersion: 1, runtimePendingReceipt,
+      runtimeConnection: { managed: true, settings, version, grant }
+    } : { runtimePendingReceipt, runtimeBackupVersion: version, runtimeBackupGrant: grant });
+    const check = await storage.get(["runtimePendingReceipt", "runtimeConnection", "apiKey", "runtimeBackupGrant", "runtimeBackupVersion"]);
+    if (check.runtimePendingReceipt?.grant !== grant || check.runtimePendingReceipt.version !== version ||
+      (edition === "companion" ? check.apiKey !== "" || check.runtimeConnection?.managed !== true ||
+        check.runtimeConnection.version !== version || check.runtimeConnection.grant !== grant ||
+        JSON.stringify(parseRuntimeSettings(check.runtimeConnection.settings)) !== JSON.stringify(settings)
+        : check.runtimeBackupGrant !== grant || check.runtimeBackupVersion !== version)) throw new Error();
   } catch {
     await storage.set({ runtimePendingReceipt: null }).catch(() => {});
-    await runtime.sendNativeMessage(HOST, { action: "ack", grant: reply.grant, version, success: false }).catch(() => {});
-    throw new Error("插件配置保存或回读未完成，请在 Runtime 重新接入");
+    await send(runtime, { action: edition === "backup" ? "ack" : "reject", grant, success: false }).catch(() => {});
+    throw new Error("无法保存设置，请检查 Chrome 存储空间后重试。");
   }
-  if (committed) {
-    const result = await runtime.sendNativeMessage(HOST, { action: "ack", grant: reply.grant, version, success: true });
-    if (!result?.ok) throw new Error("配置已保存，Runtime 尚未确认，请重试连接");
-    await storage.set({ runtimePendingReceipt: null });
-  }
+  await acknowledge(grant);
+  await storage.set({ runtimePendingReceipt: null });
+}
+
+export function runtimeTransport(runtime: NativeAPI, grant: string, base: string) {
+  const request = async (call: object) => (await send(runtime, { action: "request", grant, call })).result;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (!url.startsWith(`${base}/`)) throw new Error("Runtime 地址已改变，请点击连接。");
+    const signal = init?.signal;
+    signal?.throwIfAborted();
+    const headers = new Headers(init?.headers);
+    const call = { path: url.slice(base.length), body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      requestId: headers.get("X-Client-Request-Id") || undefined, session: headers.get("session-id") || undefined };
+    // sendNativeMessage has no cancellation handle. Stop waiting at the caller's
+    // deadline and leave the late reply attached only to this race.
+    let onAbort: (() => void) | undefined;
+    try {
+      const aborted = signal && new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      const result = await (aborted ? Promise.race([request(call), aborted]) : request(call));
+      signal?.throwIfAborted();
+      return new Response(result.body || null, { status: result.status, headers: result.headers });
+    } finally {
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+    }
+  };
+  const video = { getManifest: () => runtime.getManifest(), sendNativeMessage: async (_: string, message: any) =>
+    (await request({ path: "/video-frames", videoUrl: message.url })).video };
+  return { fetchImpl, video };
 }

@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS, normalizeSettings, type ReviewSettings } from "./reviewer";
-import { parseRuntimeConfig } from "./runtime-config";
+import { parseRuntimeSettings } from "./runtime-config";
 
 declare const __TAPNOW_TRIAL_API_KEY__: string;
 
@@ -22,10 +22,10 @@ interface SettingsStorage {
 export async function loadCompanionSettings(
   storage: SettingsStorage,
   trialKey = bundledTrialKey
-): Promise<{ settings: ReviewSettings; apiKey: string }> {
+): Promise<{ settings: ReviewSettings; apiKey: string; runtimeGrant?: string }> {
   const [saved, local] = await Promise.all([
     storage.sync.get({ ...DEFAULT_SETTINGS }),
-    storage.local.get({ apiKey: "", companionTrialDefaultsVersion: 0, runtimeConnection: null })
+    storage.local.get({ apiKey: "", companionTrialDefaultsVersion: 0, runtimeConnection: null, runtimePendingReceipt: null })
   ]);
   if (local.companionTrialDefaultsVersion !== TRIAL_DEFAULTS_VERSION) {
     const update = {
@@ -44,15 +44,14 @@ export async function loadCompanionSettings(
       ...(local.apiKey ? { apiKey: local.apiKey } : {})
     });
   }
-  const managed = local.runtimeConnection as { settings?: unknown } | null;
+  const managed = local.runtimeConnection as { settings?: unknown; managed?: boolean; grant?: string } | null;
   if (managed) {
-    // Model, endpoint and key are committed together in local storage. Team
-    // rules/image choices continue to use the user's existing settings.
+    // Keep the popup usable even when an old profile has a damaged receipt.
     try {
-      const config = parseRuntimeConfig(JSON.stringify({ kind: "acu-tapnow-companion", schema: 1,
-        apiKey: local.apiKey, settings: managed.settings }));
-      return { settings: normalizeSettings({ ...saved, ...config.settings, llmEnabled: true }), apiKey: config.apiKey };
-    } catch { throw new Error("ACU 接入配置无效，请在 Runtime 重新接入"); }
+      const settings = normalizeSettings({ ...saved, ...parseRuntimeSettings(managed.settings) });
+      const runtimeGrant = managed.managed && !local.runtimePendingReceipt && managed.grant && /^[a-f0-9]{64}$/.test(managed.grant) ? managed.grant : undefined;
+      return { settings, apiKey: "", runtimeGrant };
+    } catch { return { settings: normalizeSettings(saved), apiKey: "" }; }
   }
   return { settings: normalizeSettings(saved), apiKey: String(local.apiKey || "") };
 }

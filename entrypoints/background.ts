@@ -1,6 +1,7 @@
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import { loadCompanionSettings } from "../utils/companion-settings";
+import { runtimeTransport } from "../utils/runtime-native";
 import { checkReviewImages, LlmRequestError, reviewWithLlm, TAPNOW_PREFIX } from "../utils/llm";
 import { accountBinding, feedbackLimit, learnablePrompt, observeImages, submitFeedback, videoTeam, type ReviewTicket } from "../utils/visual-review";
 import { ASTRA, hasReviewContent, type ReviewDraft } from "../utils/reviewer";
@@ -77,11 +78,16 @@ export default defineBackground(() => {
       }
     }
 
-    const { settings, apiKey } = await loadCompanionSettings(browser.storage);
+    const { settings, apiKey: manualKey, runtimeGrant } = await loadCompanionSettings(browser.storage);
+    const transport = runtimeGrant ? runtimeTransport(browser.runtime, runtimeGrant, settings.llmBaseUrl) : undefined;
+    const fetchImpl = transport?.fetchImpl ?? fetch;
+    // Managed requests only use this value for local review identity. The
+    // transport accepts a fixed set of fields and drops Authorization.
+    const apiKey = runtimeGrant || manualKey;
     const verifyCurrent = async () => {
       if (!sender.tab?.id || !tapnowOrigin(sender.url) || !message.clientRequestId) throw new Error("无法核对当前选区，未提交。");
       const latest = await loadCompanionSettings(browser.storage);
-      if (latest.apiKey !== apiKey || JSON.stringify(latest.settings) !== JSON.stringify(settings)) {
+      if (latest.runtimeGrant !== runtimeGrant || latest.apiKey !== manualKey || JSON.stringify(latest.settings) !== JSON.stringify(settings)) {
         throw new Error("审阅配置或账号已变化，请重新审阅。");
       }
       const current = await browser.tabs.sendMessage(sender.tab.id, {
@@ -91,10 +97,10 @@ export default defineBackground(() => {
     };
     if (message.type === "tapnow:review-feedback") {
       if (!tapnowOrigin(sender.url) || !sender.tab) return { ok: false, error: "反馈来源无效。" };
-      await submitFeedback(settings, apiKey, message.draft, message.ticket, message.feedbackId, message.text, verifyCurrent);
+      await submitFeedback(settings, apiKey, message.draft, message.ticket, message.feedbackId, message.text, verifyCurrent, fetchImpl);
       return { ok: true };
     }
-    if (!apiKey) return { ok: false, error: "尚未配置 API Key。" };
+    if (!apiKey) return { ok: false, error: "请在副驾驶插件中点击连接 ACU Runtime。" };
     if (!settings.llmEnabled) {
       return { ok: false, error: "LLM 审阅未启用。" };
     }
@@ -115,7 +121,7 @@ export default defineBackground(() => {
       const team = sender.tab?.id && tapnowOrigin(sender.url) && draft.nodeId && (hasMedia || hasReviewContent(draft, false))
         ? await videoTeam(settings, apiKey, reason => {
             accessNotice = `${reason}，本次按普通设置审阅，不提供团队反馈。可重新检测。`;
-          }, !hasMedia) : null;
+          }, !hasMedia, fetchImpl) : null;
       const staticImages = settings.llmIncludeImages && draft.imageMaterials?.length && !draft.videoMaterials?.length;
       // The legacy path only sends references. Never expand its billable media set.
       if (team) {
@@ -131,7 +137,7 @@ export default defineBackground(() => {
         return { ok: false, skipped: true, error: `${accessNotice}${outputExcluded ? "已有结果未发送。" : ""}没有足够的可审内容，未调用模型。请补充创作目标或提供可发送的素材。` };
       }
       if (draft.videoMaterials?.length && settings.llmIncludeImages) {
-        draft = await prepareVideoMaterials(draft, browser.runtime, {
+        draft = await prepareVideoMaterials(draft, transport?.video ?? browser.runtime, {
           baseUrl: settings.llmBaseUrl, apiKey, model: "gemini-3.5-flash-lite"
         });
       }
@@ -147,11 +153,11 @@ export default defineBackground(() => {
       if (memoryBase) {
         try {
           if (reviewId && staticImages) {
-            draft.visualFacts = await observeImages(draft, settings, apiKey, reviewId);
+            draft.visualFacts = await observeImages(draft, settings, apiKey, reviewId, fetchImpl);
             stage = "正在检索 GYZ 团队经验";
             reportProgress();
           }
-          const response = await fetch(`${memoryBase.replace(/\/$/, "")}/private-acu/creative-assist`, {
+          const response = await fetchImpl(`${memoryBase.replace(/\/$/, "")}/private-acu/creative-assist`, {
             method: "POST", redirect: "error", credentials: "omit",
             headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
             signal: AbortSignal.timeout(team ? 190_000 : 48_000),
@@ -184,7 +190,7 @@ export default defineBackground(() => {
         model: team ? ASTRA : settings.llmModel,
         baseUrl: team ? memoryBase : settings.llmBaseUrl
       }, {
-        clientRequestId: String(message.clientRequestId || ""), reviewId,
+        clientRequestId: String(message.clientRequestId || ""), reviewId, fetchImpl,
         learnPrompt: team?.canWrite === true && learnablePrompt(draft, settings.llmIncludeImages),
         timeoutMs: team ? remainingTeamReviewMs(startedAt) : undefined,
         onReviewed(assistant, headers) {

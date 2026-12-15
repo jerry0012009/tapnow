@@ -11,6 +11,15 @@ export interface RuntimeConfig {
   };
 }
 
+export function parseRuntimeSettings(settings: unknown): RuntimeConfig["settings"] {
+  if (!settings || typeof settings !== "object") throw new Error("Runtime 模型配置无效");
+  const { llmBaseUrl, llmModel, llmProtocol } = settings as Record<string, unknown>;
+  if (typeof llmBaseUrl !== "string" || typeof llmModel !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/.test(llmModel) ||
+      (llmProtocol !== "responses" && llmProtocol !== "chat_completions")) throw new Error("Runtime 模型配置无效");
+  return { llmBaseUrl: normalizeAcuEndpoint(llmBaseUrl), llmProtocol, llmModel };
+}
+
 export function parseRuntimeConfig(text: string): RuntimeConfig {
   if (text.length > 16_384) throw new Error("接入配置文件过大");
   let value: unknown;
@@ -20,22 +29,15 @@ export function parseRuntimeConfig(text: string): RuntimeConfig {
   const settings = input.settings as Record<string, unknown> | null;
   if (input.kind !== "acu-tapnow-companion" || input.schema !== 1 ||
       typeof input.apiKey !== "string" || !/^\S{8,4096}$/.test(input.apiKey) ||
-      !settings || typeof settings !== "object" ||
-      typeof settings.llmBaseUrl !== "string" ||
-      !["responses", "chat_completions"].includes(String(settings.llmProtocol)) ||
-      typeof settings.llmModel !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/.test(settings.llmModel)) {
+      !settings || typeof settings !== "object") {
     throw new Error("接入配置版本、ACU 地址、Key 或模型无效");
   }
-  let base: string;
-  try { base = normalizeAcuEndpoint(String(settings.llmBaseUrl)); }
+  let validated: RuntimeConfig["settings"];
+  try { validated = parseRuntimeSettings(settings); }
   catch { throw new Error("接入配置版本、ACU 地址、Key 或模型无效"); }
   // Pick only supported fields, never merge arbitrary imported settings.
   return {
     kind: "acu-tapnow-companion", schema: 1, apiKey: input.apiKey,
-    settings: {
-      llmBaseUrl: base,
-      llmProtocol: settings.llmProtocol as RuntimeConfig["settings"]["llmProtocol"],
-      llmModel: settings.llmModel
-    }
+    settings: validated
   };
 }

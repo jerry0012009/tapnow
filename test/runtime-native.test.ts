@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectRuntime } from "../utils/runtime-native";
+import { getEventListeners } from "node:events";
+import { videoTeam } from "../utils/visual-review";
+import { DEFAULT_SETTINGS } from "../utils/reviewer";
+import { connectRuntime, runtimeTransport } from "../utils/runtime-native";
 import { loadCompanionSettings } from "../utils/companion-settings";
 
 const grant = "a".repeat(64);
@@ -11,61 +14,129 @@ const storage = () => {
   const data: Record<string, any> = { teamRule: "preserve" };
   return { data, get: async () => ({ ...data }), set: async (value: Record<string, any>) => { Object.assign(data, value); } };
 };
-test("native connection commits credentials locally and acknowledges only after readback", async () => {
+test("native connection removes legacy credentials and acknowledges only after readback", async () => {
   const local = storage();
+  local.data.apiKey=config().apiKey;
   const runtime = { getManifest: () => ({version:"0.1.23"}), sendNativeMessage: async (host: string, msg: any) => {
     assert.equal(host,"com.acucompute.tapnow");
-    if (msg.action === "connect") return {ok:true,grant,config:config()};
-    assert.equal(local.data.apiKey,config().apiKey);assert.deepEqual(local.data.runtimeConnection.settings,config().settings);
-    assert.equal(msg.success,true);return {ok:true};
+    if (msg.action === "pair") return {ok:true,grant,settings:config().settings};
+    assert.equal(local.data.apiKey,"");assert.deepEqual(local.data.runtimeConnection.settings,config().settings);
+    assert.equal(msg.action,"commit");assert.equal(msg.grant,grant);return {ok:true};
   }};
   await connectRuntime("companion",runtime,local);
   assert.equal(local.data.teamRule,"preserve");assert.equal(local.data.runtimePendingReceipt,null);
   const loaded = await loadCompanionSettings({local:{get:async defaults=>({...defaults,...local.data}),set:local.set},sync:{get:async defaults=>({...defaults,requiredTerms:["team"]}),set:async()=>{throw Error("managed config must not sync")}}});
-  assert.equal(loaded.settings.llmBaseUrl,"https://acu.best/v1");assert.equal(loaded.apiKey,config().apiKey);assert.deepEqual(loaded.settings.requiredTerms,["team"]);
+  assert.equal(loaded.settings.llmBaseUrl,"https://acu.best/v1");assert.equal(loaded.apiKey,"");assert.equal(loaded.runtimeGrant,grant);assert.deepEqual(loaded.settings.requiredTerms,["team"]);
 });
 test("backup never accepts a credential and failed readback sends negative receipt", async () => {
   for(const edition of ["backup","companion"] as const){
     const local=storage();let failed=false;
     const runtime={getManifest:()=>({version:"0.1.23"}),sendNativeMessage:async(_host:string,msg:any)=>{
       if(msg.action==="connect")return {ok:true,grant,config:config()};
-      failed=msg.success===false;return {ok:true};
+      if(msg.action==="pair")return {ok:true,grant,settings:config().settings};
+      failed=msg.success===false && msg.action===(edition==="backup"?"ack":"reject");return {ok:true};
     }};
     if(edition==="companion")local.get=async()=>({});
     await assert.rejects(()=>connectRuntime(edition,runtime,local));assert.equal(failed,true);
+    assert(!local.data.apiKey);
   }
 });
 test("lost receipt can retry without claiming another key; no waiting grant causes no writes",async()=>{
-  const local=storage();local.data.runtimePendingReceipt={grant,version:"0.1.23"};local.data.apiKey=config().apiKey;local.data.runtimeConnection={settings:config().settings};let calls=0;
-  await connectRuntime("companion",{getManifest:()=>({version:"0.1.23"}),sendNativeMessage:async(_host,msg:any)=>{calls++;assert.equal(msg.action,"ack");return {ok:true};}},local);
-  assert.equal(calls,1);assert.equal(local.data.apiKey,config().apiKey);
+  const local=storage();local.data.runtimePendingReceipt={grant,version:"0.1.23"};local.data.runtimeConnection={settings:config().settings,managed:true,grant,version:"0.1.23"};let calls=0;
+  await connectRuntime("companion",{getManifest:()=>({version:"0.1.23"}),sendNativeMessage:async(_host,msg:any)=>{calls++;assert.equal(msg.action,"commit");return {ok:true};}},local);
+  assert.equal(calls,1);assert.equal(local.data.apiKey,undefined);
   const clean=storage();await assert.rejects(()=>connectRuntime("companion",{getManifest:()=>({version:"0.1.23"}),sendNativeMessage:async()=>({ok:false,error:"no grant"})},clean));
   assert.deepEqual(clean.data,{teamRule:"preserve"});
 });
 
 test("another connection page can confirm only existing valid local configuration",async()=>{
-  const local=storage();local.data.apiKey=config().apiKey;local.data.runtimeConnection={version:"0.1.23",settings:config().settings,grant};
-  const runtime={getManifest:()=>({version:"0.1.23"}),sendNativeMessage:async()=>({ok:true,confirmed:true,grant})};
+  const local=storage();local.data.runtimeConnection={version:"0.1.23",settings:config().settings,grant,managed:true};
+  const runtime={getManifest:()=>({version:"0.1.23"}),sendNativeMessage:async()=>({ok:true,confirmed:true,grant,settings:config().settings})};
   await connectRuntime("companion",runtime,local);
-  delete local.data.apiKey;
+  delete local.data.runtimeConnection.settings;
   await assert.rejects(()=>connectRuntime("companion",runtime,local));
 });
 
 test("Chrome storage may reorder JSON keys without changing the saved configuration",async()=>{
   const local=storage();const get=local.get;
   local.get=async()=>{const value=await get();if(value.runtimeConnection){const s=value.runtimeConnection.settings;value.runtimeConnection={...value.runtimeConnection,settings:{llmModel:s.llmModel,llmProtocol:s.llmProtocol,llmBaseUrl:s.llmBaseUrl}}}return value};
-  await connectRuntime("companion",{getManifest:()=>({version:"0.1.23"}),sendNativeMessage:async(_host,msg:any)=>msg.action==="connect"?{ok:true,grant,config:config()}:{ok:msg.success}},local);
+  await connectRuntime("companion",{getManifest:()=>({version:"0.1.23"}),sendNativeMessage:async(_host,msg:any)=>msg.action==="pair"?{ok:true,grant,settings:config().settings}:{ok:msg.action==="commit"}},local);
 });
 
 test("lost acknowledgement resumes the original grant when Runtime still has a saving connection",async()=>{
- const local=storage();local.data.runtimePendingReceipt={grant,version:"0.1.30"};local.data.apiKey=config().apiKey;
- local.data.runtimeConnection={settings:config().settings};const messages:any[]=[];
+ const local=storage();local.data.runtimePendingReceipt={grant,version:"0.1.30"};
+ local.data.runtimeConnection={settings:config().settings,managed:true,grant,version:"0.1.30"};const messages:any[]=[];
  await connectRuntime("companion",{getManifest:()=>({version:"0.1.30"}),sendNativeMessage:async(_,msg:any)=>{
   messages.push(msg);
   if(messages.length===1)return {ok:false,error:"receipt not confirmed"};
-  if(msg.action==="connect"){assert.equal(msg.grant,grant);return {ok:true,grant,config:config()};}
+  if(msg.action==="pair"){assert.equal(msg.grant,undefined);return {ok:true,grant,settings:config().settings};}
   return {ok:true};
  }},local);
- assert.deepEqual(messages.map(msg=>msg.action),["ack","connect","ack"]);
+ assert.deepEqual(messages.map(msg=>msg.action),["commit","pair","commit"]);
  assert.equal(local.data.runtimePendingReceipt,null);
+});
+
+test("a stale profile needs only a single explicit click and never accepts a legacy key",async()=>{
+  const local=storage();local.data.runtimeConnection={grant:"b".repeat(64),version:"0.1.36",managed:true,settings:config().settings};
+  const actions:string[]=[];
+  const runtime={getManifest:()=>({version:"0.1.36"}),sendNativeMessage:async(_:string,msg:any)=>{
+    actions.push(msg.action);
+    if(msg.action==="restore")return {ok:false,error:"account changed"};
+    if(msg.action==="pair")return {ok:true,grant,settings:config().settings};
+    return {ok:msg.action==="commit"};
+  }};
+  await assert.rejects(connectRuntime("companion",runtime,local,false));
+  await connectRuntime("companion",runtime,local,true);
+  assert.deepEqual(actions,["restore","pair","commit"]);
+  await assert.rejects(connectRuntime("companion",{...runtime,sendNativeMessage:async()=>({ok:true,grant,config:config()})},local));
+  assert(!JSON.stringify(local.data).includes(config().apiKey));
+});
+
+test("managed review never forwards caller credentials, provider host or arbitrary headers",async()=>{
+  const messages:any[]=[];
+  const {fetchImpl}=runtimeTransport({getManifest:()=>({version:"0.1.36"}),sendNativeMessage:async(_,msg)=>{
+    messages.push(msg);return {ok:true,result:{status:200,body:"{}"}};
+  }},grant,"https://acu.best/v1");
+  await fetchImpl("https://acu.best/v1/responses",{body:"{}",headers:{Authorization:"forbidden",Cookie:"forbidden"}});
+  assert.equal(messages[0].call.path,"/responses");assert(!JSON.stringify(messages).includes("forbidden"));
+  await assert.rejects(fetchImpl("https://example.com/v1/responses"));assert.equal(messages.length,1);
+});
+
+test("managed fetch stops waiting on abort and ignores late replies", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const base = "https://acu.best/v1";
+  let calls = 0;
+  const { fetchImpl } = runtimeTransport({ getManifest: () => ({ version: "0.1.36" }),
+    sendNativeMessage: async () => ++calls === 1 ? pending.promise : { ok: true, result: { status: 200, body: "next" } }
+  }, grant, base);
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const waiting = fetchImpl(`${base}/private-acu/creative-assist`, { signal });
+  const reason = new DOMException("deadline", "TimeoutError");
+  controller.abort(reason);
+  const outcome = await Promise.race([waiting.catch(error => error), new Promise(resolve => setImmediate(() => resolve("still waiting")))]);
+  assert.equal(outcome, reason);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  await assert.rejects(fetchImpl(`${base}/responses`, { signal }), error => error === reason);
+  assert.equal(calls, 1);
+  pending.reject(new Error("late native failure"));
+  const next = new AbortController();
+  assert.equal(await (await fetchImpl(`${base}/responses`, { signal: next.signal })).text(), "next");
+  assert.equal(getEventListeners(next.signal, "abort").length, 0);
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test("managed capability timeout falls back even if native messaging never answers", async t => {
+  const controller = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", () => controller.signal);
+  const { fetchImpl } = runtimeTransport({ getManifest: () => ({ version: "0.1.36" }),
+    sendNativeMessage: () => new Promise(() => {}) }, grant, "https://acu.best/v1");
+  let notice = "";
+  const check = videoTeam({ ...DEFAULT_SETTINGS, enabled:true, llmEnabled:true, llmBaseUrl:"https://acu.best/v1" }, grant,
+    reason => { notice = reason; }, true, fetchImpl);
+  assert.equal(timeout.mock.calls[0].arguments[0], 20_000);
+  controller.abort(new DOMException("deadline", "TimeoutError"));
+  assert.equal(await Promise.race([check, new Promise(resolve => setImmediate(() => resolve("still waiting")))]), null);
+  assert.match(notice, /核验超时/);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });
