@@ -69,10 +69,15 @@ const request = async (method, endpoint, body) => {
   if (method === "GET") return { status: 200, body: capability };
   if (endpoint.endsWith("creative-assist")) return { status: 200, body: { status: "no_match" } };
   assert.equal(endpoint, "/v1/responses");
+  if (body.metadata?.acu_tapnow === "feedback_v1") {
+    return { status: 200, headers: { "X-ACU-TapNow-Feedback": "submitted_v1" }, body: { output_text: "收到" } };
+  }
   return { status: 200, headers: { "X-ACU-TapNow-Feedback": "gyz_v1", "X-ACU-TapNow-Review": "fixture-139" },
     body: { output_text: body.text ? JSON.stringify(answer) : "一片红色" } };
 };
 const options = { extensionDir, prompt, request, timeout: 45_000 };
+const nodeText = "成片中人物一直站在门口。";
+const textNode = { ...options, nodeType: "text", nodeId: "text-original", nodeText };
 async function switchNode(page) {
   await page.evaluate(() => {
     const old = document.querySelector(".react-flow__node.selected");
@@ -87,7 +92,7 @@ async function switchNode(page) {
 }
 
 let finalCalls = 0;
-const text = await runReview({ ...options, nodeType: "text", nodeId: "text-original",
+const text = await runReview({ ...textNode,
   request: async (method, endpoint, body) => {
     if (body?.text && ++finalCalls > 1) return { status: 503, body: { error: "json_schema unavailable" } };
     return request(method, endpoint, body);
@@ -103,6 +108,8 @@ const text = await runReview({ ...options, nodeType: "text", nodeId: "text-origi
     const task = JSON.parse(final.input[0].content[0].text);
     assert.equal(task.node_type, "text");
     assert.equal(task.prompt, prompt);
+    assert.equal(task.focus_node.text, nodeText);
+    assert.ok(!JSON.stringify(requests[1].body).includes(nodeText));
     assert.deepEqual(task.image_materials, []);
     assert.equal(final.text.format.name, "tapnow_review");
     assert.equal(final.text.format.strict, true);
@@ -121,6 +128,40 @@ const text = await runReview({ ...options, nodeType: "text", nodeId: "text-origi
     assert.doesNotMatch(await page.locator(".body").innerText(), /固定机位与跟拍/);
   } });
 assert.equal(text.requests.filter(call => call.body?.metadata?.acu_tapnow === "feedback_v1").length, 0);
+
+const closed = await runReview({ ...textNode, referenceImage: image, settings: { llmIncludeImages: false } });
+const textOnly = closed.requests.filter(call => call.path.endsWith("responses"));
+assert.equal(textOnly.length, 1);
+assert.equal(textOnly[0].body.metadata.acu_tapnow_learn, "prompt_v1");
+assert.equal(JSON.parse(textOnly[0].body.input[0].content[0].text).focus_node.text, nodeText);
+assert.doesNotMatch(JSON.stringify(closed.requests), /data:image|files\.tapnow|input_image/);
+
+const correction = "保留人物走到窗前的动作。";
+const replay = await runReview({ ...textNode, referenceImage: image, feedback: correction });
+const [observation, review, manual] = replay.requests.filter(call => call.path.endsWith("responses"));
+assert.equal(observation.body.metadata.acu_tapnow_learn, undefined);
+assert.equal(review.body.metadata.acu_tapnow_learn, "prompt_v1");
+assert.equal(manual.body.metadata.acu_tapnow_learn, undefined);
+assert.deepEqual(manual.body.input[0], review.body.input[0]);
+assert.equal(JSON.parse(review.body.input[0].content[0].text).focus_node.text, nodeText);
+assert.equal(manual.body.input[1].content[0].text, JSON.stringify(answer));
+assert.deepEqual(manual.body.input[2].content, [{ type: "input_text", text: correction }]);
+assert.match(replay.feedbackResult, /已提交评估/);
+
+const staleFeedback = await runReview({ ...textNode, referenceImage: image, feedback: correction,
+  beforeFeedback: ({ current }) => { current.nodeText = "人物现在站在窗边。"; } });
+assert.match(staleFeedback.feedbackResult, /已变化/);
+assert.equal(staleFeedback.requests.some(call => call.body?.metadata?.acu_tapnow === "feedback_v1"), false);
+
+let activeDraft;
+const staleReview = await runReview({ ...textNode,
+  beforeReview: ({ current }) => { activeDraft = current; },
+  request: async (...args) => {
+    if (args[1].endsWith("creative-assist")) activeDraft.nodeText = "人物现在站在窗边。";
+    return request(...args);
+  } });
+assert.match(staleReview.summary, /已变化/);
+assert.equal(staleReview.requests.some(call => call.path.endsWith("responses")), false);
 
 let switchFeedback;
 const feedback = await runReview({ ...options, image,

@@ -18,7 +18,7 @@ function mime(buffer) {
 // No live endpoint or credentials. An isolated evaluator can supply its own transport.
 export async function runReview({ extensionDir = path.join(root, ".output/companion/chrome-mv3"),
   canvasId: canvas = "00000000-0000-4000-8000-000000000139", nodeId = "image-target",
-  nodeType = "image",
+  nodeType = "image", nodeText = "",
   image, additionalOutputs = [], referenceImage, referenceImages = referenceImage ? [referenceImage] : [], prompt, feedback, account = "fixture", request, settings = {},
   beforeReview, beforeFeedback, afterReview, timeout = 690_000 }) {
   assert.match(canvas, /^[0-9a-f-]{36}$/i);
@@ -36,7 +36,7 @@ export async function runReview({ extensionDir = path.join(root, ".output/compan
     }, settings);
     const requests = [];
     let transportError;
-    const current = { image: image && await bytes(image), version: "v1", failImage: false };
+    const current = { image: image && await bytes(image), nodeText, version: "v1", failImage: false };
     const refs = await Promise.all(referenceImages.map(async (value, i) => ({ id: `image-ref-${i + 1}`,
       src: `https://files.tapnow.media/reference-${i + 1}`, data: await bytes(value) })));
     const outputs = await Promise.all(additionalOutputs.map(async (value, i) => ({
@@ -65,7 +65,7 @@ export async function runReview({ extensionDir = path.join(root, ".output/compan
           "access-control-allow-credentials": "true", "cache-control": "no-store" }, body: data });
       if (url.origin !== origin) return route.abort("blockedbyclient");
       if (url.pathname.startsWith("/api/canvas/")) return route.fulfill({ json: { data: {
-        nodes: [{ id: nodeId, type: nodeType, updated_at: current.version, data: { prompt: "saved goal", src: image ? source : undefined,
+        nodes: [{ id: nodeId, type: nodeType, updated_at: current.version, data: { prompt: "saved goal", text: current.nodeText, src: image ? source : undefined,
           options: outputs.map(output => output.src) } },
           ...refs.map(({ id, src }) => ({ id, type: "image", data: { src } }))],
         connections: refs.map(({ id }) => ({ id: `link-${id}`, source: id, target: nodeId })),

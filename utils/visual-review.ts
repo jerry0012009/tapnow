@@ -36,6 +36,7 @@ export async function videoTeam(settings: ReviewSettings, key: string, unavailab
 
 export function draftIdentity(draft: ReviewDraft) {
   return JSON.stringify([draft.canvasId, draft.nodeId, draft.nodeType, draft.nodeInfo?.updatedAt, draft.prompt, draft.promptSource,
+    draft.nodeType === "text" ? draft.nodeInfo?.text : undefined,
     draft.upstreamSummary, draft.referenceBindings, draft.imageOverflow, draft.outputOverflow, videoDraftIdentity(draft),
     draft.imageMaterials?.map(i => [i.materialId, i.role, i.sourceNodeId, i.url, i.version])]);
 }

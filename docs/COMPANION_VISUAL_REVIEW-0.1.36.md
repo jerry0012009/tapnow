@@ -29,6 +29,12 @@
 
 `node scripts/check-node-review.mjs` 使用离线 Chromium MV3 核对双站侧栏、手动备份、纯文字自动评估标记、失败保留建议、召回期间换稿和反馈期间切换节点。`npm run companion:test-visual` 另核对原图顺序、只读权限、预提取与人工反馈不带学习标记、关图和历史回归。测试使用模拟服务，不证明服务器已写入经验。
 
+### 文本节点的生成正文
+
+`ec8b13f` 对同一文本节点的原提示和生成正文分别取值时，普通请求携带正文，GYZ 请求丢失正文。`node --import tsx --test test/review-text-output.test.ts` 可复验。修复后两条路径都只发一次正式审阅，`prompt` 保留原提示，`focus_node.text` 携带当前节点的生成正文。GYZ 沿用单项 20000 字符上限，超长时标记 `text_truncated`。正文单独作为审阅材料，自动学习的文字依据仍为符合来源要求的原提示。人工反馈重放原审阅输入，最后一条只放用户纠偏原话。
+
+`node scripts/check-node-review.mjs` 还覆盖关闭图片、带图纠偏及节点 ID 和更新时间不变时更换正文。正文变化会使原审阅与反馈绑定失效，包括只改动截断位置之后的文字。
+
 ### 普通审阅缺图回归
 
 开启图片发送并填写有效目标，使用 `gpt-6.1-sol` Responses。第二张参考图返回 HTTP 404 时，基线 `d89268b` 预期及实测为一次审阅、只发第一张图。`fa138f2` 错误地在读取失败时阻断了普通审阅，实测零次请求。修复后 `npm run companion:test-visual` 在真实 Chromium MV3 画布上复验如下。所有模型返回均由离线夹具提供。
