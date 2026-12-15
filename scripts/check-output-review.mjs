@@ -121,4 +121,40 @@ for (const video of [false, true]) {
 if (!baseline) {
   await exercise({ video: true, prompt: "", failVideo: true });
   await exercise({ video: true, prompt: "", referenceVideoCount: 3 });
+
+  // Managed profiles must also keep the current editor authoritative. Intercept
+  // the actual native boundary without launching a host or using a saved grant.
+  for (const prompt of ["", goal]) {
+    const result = await runReview({ extensionDir, prompt, upstreamText: upstream, image: bytes(image), timeout: 45_000,
+      request: async () => assert.fail("Managed profiles must not fall back to direct HTTP"),
+      beforeReview: ({ worker }) => worker.evaluate(async capability => {
+        const grant = "a".repeat(64);
+        const settings = { llmBaseUrl: "https://api.acucompute.com/v1", llmProtocol: "responses", llmModel: "gpt-6.1-sol" };
+        await chrome.storage.local.set({ apiKey: "", runtimeConnection: {
+          grant, settings, managed: true, version: chrome.runtime.getManifest().version
+        } });
+        self.calls = [];
+        chrome.runtime.sendNativeMessage = async (host, { action, grant: sent, call }) => {
+          if (host !== "com.acucompute.tapnow" || action !== "request" || sent !== grant) throw Error("unexpected host request");
+          self.calls.push(call);
+          const body = call.path.endsWith("capabilities") ? capability : call.path.endsWith("creative-assist") ? { status: "no_match" }
+            : { output_text: call.body.text ? JSON.stringify({ decision: "allow", summary: "托管审阅完成", issues: [], suggestions: [] }) : "MODEL-FACTS" };
+          return { ok: true, result: { status: 200, body: JSON.stringify(body) } };
+        };
+      }, capability),
+      afterReview: async ({ worker }) => {
+        const calls = await worker.evaluate(() => self.calls);
+        assert.deepEqual(calls.map(call => call.path), ["/private-acu/tapnow-capabilities",
+          ...(prompt ? ["/responses", "/private-acu/creative-assist"] : []), "/responses"]);
+        const { body, session } = calls.at(-1);
+        assert.equal(body.metadata.acu_review_id, session);
+        assert.equal(body.metadata.acu_tapnow_learn, prompt ? "prompt_v1" : undefined);
+        assert.equal(JSON.parse(body.input[0].content[0].text).prompt, prompt);
+        assert.equal(body.input[0].content[1].image_url, image);
+        assert.doesNotMatch(JSON.stringify(calls), /fixture-only-no-access|a{64}|Authorization/);
+      }
+    });
+    assert.match(result.summary, /托管审阅完成/);
+  }
+  console.log("PASS Chromium MV3 selected outputs, direct and managed reviews");
 }
