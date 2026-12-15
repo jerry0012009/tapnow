@@ -1,6 +1,6 @@
 {
   "name": "tapnow-canvas-audit",
-  "version": "0.1.35",
+  "version": "0.1.36",
   "private": true,
   "type": "module",
   "scripts": {
@@ -19,6 +19,7 @@
     "extension:test-release": "node scripts/check-library-release.mjs",
     "companion:test-compat": "node --import tsx scripts/check-companion-compat.mjs",
     "companion:test-viewport": "node scripts/check-companion-viewport.mjs",
+    "companion:test-visual": "node scripts/check-visual-review.mjs",
     "test": "tsx --test test/*.test.ts test/*.test.mjs"
   },
   "dependencies": {

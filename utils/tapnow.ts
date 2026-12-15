@@ -182,7 +182,7 @@ export function extractImageReferences(prompt: string): number[] {
 
 export function buildReferenceBindings(
   prompt: string,
-  incomingNodes: ReviewNodeInfo[],
+  incomingNodes: Array<ReviewNodeInfo | null>,
   imageMaterialIds: Array<string | null>
 ): ReviewReferenceBinding[] {
   return extractImageReferences(prompt).map((number) => {

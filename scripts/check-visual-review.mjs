@@ -1,0 +1,259 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const origin = "https://app.tapnow.ai";
+const source = "https://files.tapnow.media/current";
+const bytes = image => typeof image === "string" ? fs.readFile(image) : Buffer.from(image);
+function mime(buffer) {
+  if (buffer[0] === 255 && buffer[1] === 216) return "image/jpeg";
+  if (buffer.subarray(1, 4).toString() === "PNG") return "image/png";
+  if (buffer.subarray(8, 12).toString() === "WEBP") return "image/webp";
+  throw new Error("Expected PNG, JPEG or WebP fixture bytes");
+}
+
+// No live endpoint or credentials. An isolated evaluator can supply its own transport.
+export async function runReview({ extensionDir = path.join(root, ".output/companion/chrome-mv3"),
+  canvasId: canvas = "00000000-0000-4000-8000-000000000139", nodeId = "image-target",
+  image, referenceImage, referenceImages = referenceImage ? [referenceImage] : [], prompt, feedback, account = "fixture", request, settings = {},
+  beforeReview, beforeFeedback, afterReview, timeout = 660_000 }) {
+  assert.match(canvas, /^[0-9a-f-]{36}$/i);
+  assert.match(nodeId, /^[\w-]+$/);
+  const extension = path.resolve(extensionDir);
+  const manifest = JSON.parse(await fs.readFile(path.join(extension, "manifest.json"), "utf8"));
+  const context = await chromium.launchPersistentContext("", { channel: "chromium", headless: true,
+    args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",
+      `--disable-extensions-except=${extension}`, `--load-extension=${extension}`] });
+  try {
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
+    await worker.evaluate(async values => {
+      await chrome.storage.local.set({ apiKey: "fixture-only-no-access", companionTrialDefaultsVersion: 1 });
+      await chrome.storage.sync.set(values);
+    }, settings);
+    const requests = [];
+    let transportError;
+    const current = { image: image && await bytes(image), version: "v1", failImage: false };
+    const refs = await Promise.all(referenceImages.map(async (value, i) => ({ id: `image-ref-${i + 1}`,
+      src: `https://files.tapnow.media/reference-${i + 1}`, data: await bytes(value) })));
+    for (const data of [current.image, ...refs.map(ref => ref.data)].filter(Boolean)) mime(data);
+    await context.route("**/*", async route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin === "https://api.acucompute.com" && ["GET", "POST"].includes(req.method())) {
+        const headers = { ...req.headers() };
+        delete headers.authorization;
+        const body = req.method() === "GET" ? null : req.postDataJSON();
+        requests.push({ method: req.method(), path: url.pathname, body, headers });
+        try {
+          const result = await request(req.method(), url.pathname, body, headers, account);
+          return await route.fulfill({ status: result.status, headers: { "content-type": "application/json", ...result.headers },
+            body: typeof result.body === "string" || Buffer.isBuffer(result.body) ? result.body : JSON.stringify(result.body) });
+        } catch (error) {
+          transportError = error;
+          return route.abort();
+        }
+      }
+      const data = req.url() === source || req.url() === `${source}?variant_name=preview` ? current.image : refs.find(ref => ref.src === req.url())?.data;
+      if (data) return route.fulfill({
+        status: current.failImage ? 404 : 200, contentType: mime(data), headers: { "access-control-allow-origin": origin,
+          "access-control-allow-credentials": "true", "cache-control": "no-store" }, body: data });
+      if (url.origin !== origin) return route.abort("blockedbyclient");
+      if (url.pathname.startsWith("/api/canvas/")) return route.fulfill({ json: { data: {
+        nodes: [{ id: nodeId, type: "image", updated_at: current.version, data: { prompt: "saved goal", src: image ? source : undefined } },
+          ...refs.map(({ id, src }) => ({ id, type: "image", data: { src } }))],
+        connections: refs.map(({ id }) => ({ id: `link-${id}`, source: id, target: nodeId })),
+        relations: { [nodeId]: { incoming: refs.map(ref => ref.id) } }
+      } } });
+      if (url.pathname !== `/canvas/${canvas}`) return route.abort();
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body: `<!doctype html><style>
+        body{padding:42px;background:#eee}img{display:block;width:300px}textarea{width:300px;height:90px}</style>
+        <main data-canvas-instance="${canvas}"><div class="react-flow__node selected" data-id="${nodeId}">
+        ${image ? `<img src="${source}?variant_name=preview">` : ""}<div data-testid="canvas-node-generation-input-bar">
+        <textarea></textarea></div></div></main>` });
+    });
+    const page = await context.newPage();
+    const controls = { page, current, requests, worker };
+    await page.goto(`${origin}/canvas/${canvas}`);
+    await page.locator("main textarea").fill(prompt);
+    await page.locator(".launcher").click();
+    if (beforeReview) await beforeReview(controls);
+    await page.locator(".detect").click();
+    await page.locator(".llm").waitFor({ timeout });
+    if (transportError) throw transportError;
+    const summary = await page.locator(".llm").innerText();
+    const suggestions = await page.locator(".suggestion").allInnerTexts();
+    if (beforeFeedback) await beforeFeedback(controls);
+    let feedbackResult = "";
+    if (feedback !== undefined) {
+      if (!await page.locator(".feedback textarea").count()) throw new Error("Review did not enable team feedback");
+      await page.locator(".feedback textarea").fill(feedback);
+      await page.locator(".feedback button[type=submit]").click();
+      await page.locator(".feedback [role=status][data-done]").waitFor({ timeout });
+      feedbackResult = await page.locator(".feedback [role=status]").innerText();
+    }
+    if (afterReview) await afterReview(controls);
+    if (transportError) throw transportError;
+    return { version: manifest.version, requests, summary, suggestions, feedbackResult };
+  } finally { await context.close(); }
+}
+
+async function checkVisualReview() {
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 180, height: 128 } });
+  async function swatch(color) {
+    return Buffer.from(await page.evaluate(fill => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 180;
+      canvas.height = 128;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL().split(",")[1];
+    }, color), "base64");
+  }
+  const red = await swatch("#d03020");
+  const blue = await swatch("#2050d0");
+  await browser.close();
+  const url = buffer => `data:image/png;base64,${buffer.toString("base64")}`;
+  const prompt = "以 {{Image 1}} 为参考，保持主体的实际颜色";
+  const feedback = "太亮了";
+  const quote = "只调背景，保留主体原色";
+  const assistant = JSON.stringify({ decision: "warn", summary: "主体偏红", issues: [], suggestions: ["压暗背景，保留主体原色"] }, null, 2);
+  const accepted = { "X-ACU-TapNow-Feedback": "submitted_v1" };
+  const reviewed = { "X-ACU-TapNow-Feedback": "gyz_v1", "X-ACU-TapNow-Review": "router-id-139" };
+  const capability = { version: 1, team: "GYZ", canWrite: true, model: "gpt-6.3-astra", effort: "high" };
+  let feedbackCalls = 0;
+  async function request(method, path, body) {
+    if (method === "GET") {
+      assert.equal(path, "/v1/private-acu/tapnow-capabilities");
+      return { status: 200, body: capability };
+    }
+    assert.equal(method, "POST");
+    if (path === "/v1/private-acu/creative-assist") return { status: 200, body: { status: "ready", supplement: quote,
+      references: [{ id: "test", name: "保色", quote, scope: "team" }] } };
+    assert.equal(path, "/v1/responses");
+    if (body.metadata?.acu_tapnow === "feedback_v1") {
+      feedbackCalls++;
+      if (feedbackCalls === 1) return { status: 503, body: {} };
+      return { status: 200, headers: accepted, body: { output_text: "收到" } };
+    }
+    const facts = body.input[0].content.at(-1).image_url === url(red) ? "结果图为红色" : "结果图为蓝色";
+    return { status: 200, headers: reviewed, body: { output_text: body.text ? assistant : facts } };
+  }
+  const options = { image: red, referenceImage: blue, prompt, request, timeout: 40_000 };
+  const first = await runReview({ ...options, feedback, afterReview: async ({ page, requests, worker }) => {
+    const form = page.locator(".feedback");
+    const debug = JSON.parse(await page.locator(".debug pre").textContent());
+    assert.deepEqual(debug.images.map(item => item.sentDimensions), [[180, 128], [180, 128]]);
+    assert.deepEqual(debug.images.map(item => item.sentBytes), [blue.length, red.length]);
+    assert.equal(debug.images[0].compression.scale, 1);
+    assert.equal(debug.images[1].compression.originalBytes, red.length);
+    assert.ok(debug.request.requestBytes > 0 && debug.request.requestBytes < debug.request.budget.requestBytes);
+    assert.equal(debug.request.budget.contextTextChars, 200_000);
+    assert.match(await form.innerText(), /503/);
+    assert.equal(requests.length, 6);
+    await form.getByText("重试提交").click();
+    await form.getByText(/已提交评估/).waitFor();
+    assert.equal(await form.locator("[type=submit]").isDisabled(), true);
+    await form.locator("textarea").fill("不好");
+    await form.getByText("更新反馈").click();
+    await form.getByText(/已提交评估/).waitFor();
+    assert.equal(requests.length, 10);
+    await page.locator(".memory-evidence summary").click();
+    assert.match(await page.locator(".memory-evidence").innerText(), new RegExp(quote));
+    const storage = await worker.evaluate(async () => [await chrome.storage.local.get(null), await chrome.storage.sync.get(null)]);
+    assert.ok(!JSON.stringify(storage).includes("data:image/"));
+    await page.setViewportSize({ width: 390, height: 850 });
+    await form.scrollIntoViewIfNeeded();
+    assert.ok(await page.locator(".body").evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.screenshot({ path: "artifacts/private/visual-feedback.png" });
+    await page.locator(".close-action").click();
+    assert.equal(await form.count(), 0);
+  } });
+  assert.ok(first.suggestions.some(value => value.includes("压暗背景，保留主体原色")));
+  assert.equal(first.requests.filter(call => call.method === "GET").length, 4);
+  const [observation, recall, review, failed, retry, update] = first.requests.filter(call => call.method === "POST");
+  for (const call of [observation, review, failed, retry, update]) {
+    assert.equal(call.body.model, "gpt-6.3-astra");
+    assert.equal(call.body.reasoning.effort, "high");
+    assert.equal(call.body.stream, false);
+    assert.ok(call.body.instructions.startsWith("[ACU TapNow v1]\n"));
+    assert.equal(call.headers["session-id"], review.body.metadata.acu_review_id);
+    assert.equal(call.body.metadata.acu_review_id, review.body.metadata.acu_review_id);
+    assert.deepEqual(call.body.input[0], review.body.input[0]);
+  }
+  assert.equal(observation.body.metadata.acu_tapnow, "review_v1");
+  assert.equal(review.body.metadata.acu_tapnow, "review_v1");
+  assert.equal(recall.body.prompt, prompt);
+  assert.ok(recall.body.context.startsWith("[ACU TapNow v1]\n"));
+  assert.match(recall.body.context, /结果图为红色/);
+  assert.ok(!recall.body.context.includes("base64"));
+  assert.ok(review.body.instructions.includes(quote));
+  const [task, ref, output] = review.body.input[0].content;
+  const draft = JSON.parse(task.text);
+  assert.equal(draft.prompt, prompt);
+  assert.ok(!task.text.includes(quote) && !task.text.includes("结果图为红色"));
+  assert.deepEqual(draft.image_materials.map(i => [i.order, i.role]), [[1, "upstream-reference"], [2, "focused-node-output"]]);
+  assert.equal(draft.reference_bindings[0].materialId, "image-1");
+  assert.ok(ref.image_url === url(blue) && output.image_url === url(red));
+  assert.deepEqual(retry.body, failed.body);
+  assert.equal(retry.body.metadata.acu_review_request_id, "router-id-139");
+  assert.notEqual(update.body.metadata.acu_feedback_id, retry.body.metadata.acu_feedback_id);
+  assert.deepEqual(retry.body.input.map(m => m.role), ["user", "assistant", "user"]);
+  assert.deepEqual(retry.body.input[1].content, [{ type: "output_text", text: assistant }]);
+  assert.deepEqual(retry.body.input[2].content, [{ type: "input_text", text: feedback }]);
+  assert.deepEqual(update.body.input[2].content, [{ type: "input_text", text: "不好" }]);
+
+  const next = await runReview({ ...options, image: blue, feedback,
+    beforeFeedback: ({ current }) => { current.image = red; } });
+  assert.match(next.feedbackResult, /已变化/);
+  assert.equal(next.requests.length, 4);
+  assert.match(next.requests[2].body.context, /结果图为蓝色/);
+  const nextTask = JSON.parse(next.requests[3].body.input[0].content[0].text);
+  assert.notEqual(nextTask.image_materials[1].version, draft.image_materials[1].version);
+  assert.notEqual(next.requests[3].body.metadata.acu_review_id, review.body.metadata.acu_review_id);
+
+  const disabled = await runReview({ ...options, settings: { llmIncludeImages: false } });
+  assert.equal(disabled.requests.length, 2);
+  assert.doesNotMatch(JSON.stringify(disabled.requests), /data:image|files\.tapnow|input_image/);
+  const legacy = await runReview({ ...options, request: async (...args) => ({ ...await request(...args), headers: {} }),
+    afterReview: async ({ page }) => assert.equal(await page.locator(".feedback").count(), 0) });
+  assert.equal(legacy.requests.length, 4);
+  const broken = await runReview({ ...options, beforeReview: ({ current }) => { current.failImage = true; } });
+  assert.equal(broken.requests.filter(call => call.method === "POST").length, 0);
+  assert.match(broken.summary, /原图读取失败/);
+  const ordinary = await runReview({ ...options, request: async (method, ...args) => method === "GET"
+    ? { status: 200, body: { ...capability, team: "other" } } : request(method, ...args),
+    afterReview: async ({ page }) => assert.match(await page.locator(".body").innerText(), /已有结果未发送/) });
+  assert.equal(ordinary.requests.length, 3);
+  assert.equal(ordinary.requests[2].body.model, "gpt-6.1-sol");
+  assert.ok(!ordinary.requests[2].body.reasoning);
+  assert.ok(!JSON.stringify(ordinary.requests).includes(url(red)));
+  const readOnly = await runReview({ ...options, image: null, referenceImages: [red, blue], request: async (method, ...args) => method === "GET"
+    ? { status: 200, body: { ...capability, canWrite: false } } : request(method, ...args),
+    afterReview: async ({ page }) => assert.equal(await page.locator(".feedback").count(), 0) });
+  assert.equal(readOnly.requests[3].body.model, capability.model);
+  assert.deepEqual(readOnly.requests[3].body.input[0].content.slice(1).map(item => item.image_url), [url(red), url(blue)]);
+  let canWrite = true;
+  const revoked = await runReview({ ...options, feedback, beforeFeedback: () => { canWrite = false; },
+    request: async (method, ...args) => method === "GET" ? { status: 200, body: { ...capability, canWrite } } : request(method, ...args) });
+  assert.match(revoked.feedbackResult, /未发送/);
+  assert.equal(revoked.requests.at(-1).method, "GET");
+  const switched = await runReview({ ...options, feedback,
+    beforeFeedback: ({ worker }) => worker.evaluate(() => chrome.storage.local.set({ apiKey: "fixture-another-account" })) });
+  assert.match(switched.feedbackResult, /账号已变化/);
+  assert.equal(switched.requests.length, 4);
+  const noReceipt = await runReview({ ...options, feedback, request: async (method, path, body) =>
+    body?.metadata?.acu_tapnow === "feedback_v1" ? { status: 200, body: { output_text: "已学会" } } : request(method, path, body) });
+  assert.match(noReceipt.feedbackResult, /未收到团队反馈提交回执/);
+  assert.doesNotMatch(noReceipt.feedbackResult, /已学会/);
+  console.log("PASS Chromium MV3: original bytes, order, version, visual recall, visible suggestion, exact feedback replay, retry/update, stale draft, opt-out, legacy and failed capture");
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await fs.mkdir("artifacts/private", { recursive: true });
+  await checkVisualReview();
+}
