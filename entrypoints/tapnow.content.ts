@@ -38,6 +38,7 @@ import {
 import { readTapNowSnapshot } from "../utils/tapnow-api";
 import {
   LLM_REQUEST_TIMEOUT_MS,
+  IMAGE_REVIEW_TIMEOUT_MS,
   MAX_IMAGE_DATA_URL_CHARS,
   selectPreparedImages
 } from "../utils/limits";
@@ -220,6 +221,7 @@ export default defineContentScript({
       const close = shadow.querySelector<HTMLButtonElement>(".close")!;
       const closeAction = shadow.querySelector<HTMLButtonElement>(".close-action")!;
       const detectButton = shadow.querySelector<HTMLButtonElement>(".detect")!;
+      let reviewStage = "";
       close.append(createElement(X));
       detectButton.prepend(createElement(ScanLine));
       launcher.prepend(createElement(Sparkles));
@@ -1224,7 +1226,7 @@ export default defineContentScript({
           ? llm ? `已发送 ${payloadStats.sentCount} 张图片。${missingReferences}${draft.imageOverflow && !missingReferences ? "超过数量上限的参考图未发送。" : ""}${(outputImageCount || draft.outputOverflow) && !llm.teamReview ? "当前审阅范围仅含参考图，已有结果未发送，无法评价。" : ""}`
             : draft.imageOverflow || draft.outputOverflow ? "图片超出审阅预算，请减少素材后重试。"
             : requestDiagnostics?.phase === "started"
-            ? `正在请求 LLM 审阅，已等待 ${Math.floor(
+            ? `${reviewStage || "正在请求 LLM 审阅"}，已等待 ${Math.floor(
                 (requestDiagnostics.durationMs || 0) / 1000
               )} 秒；请求仍在处理中。`
             : imagePreparationAttempted
@@ -1361,7 +1363,7 @@ export default defineContentScript({
           ${llmHtml}
           ${creativeMemoryMarkup(draft.creativeMemory)}
           ${suggestionsHtml}
-          ${draft.creativeMemory?.status === "unavailable" ? '<div class="notice">经验召回暂不可用，本次仅依据节点素材审阅。可重新检测。</div>' : ""}
+          ${draft.creativeMemory?.status === "unavailable" ? `<div class="notice">${llm?.teamReview ? "本次未使用 GYZ 团队经验" : "经验召回暂不可用"}，仅依据节点素材审阅。可重新检测。</div>` : ""}
           <div class="notice">${escapeHtml(imageNotice)}</div>
           <details class="debug">
             <summary>开发者信息</summary>
@@ -1445,7 +1447,13 @@ export default defineContentScript({
         draft: ReviewDraft,
         clientRequestId: string
       ): Promise<LlmResponse> {
-        const timeoutMs = LLM_REQUEST_TIMEOUT_MS + (draft.videoMaterials?.length ? 235_000 : 75_000 + LLM_REQUEST_TIMEOUT_MS);
+        const timeoutMs = draft.videoMaterials?.length ? LLM_REQUEST_TIMEOUT_MS + 235_000 : IMAGE_REVIEW_TIMEOUT_MS;
+        const progress = (message: any) => {
+          if (message?.type === "tapnow:review-progress" && message.clientRequestId === clientRequestId) {
+            reviewStage = message.stage;
+          }
+        };
+        browser.runtime.onMessage.addListener(progress);
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
@@ -1463,6 +1471,8 @@ export default defineContentScript({
           ]);
         } finally {
           if (timer) clearTimeout(timer);
+          browser.runtime.onMessage.removeListener?.(progress);
+          reviewStage = "";
         }
       }
 
