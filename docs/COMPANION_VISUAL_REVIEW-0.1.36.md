@@ -19,7 +19,11 @@
 
 从干净目录执行 `npm ci`、`npm run extension:zip`、`npm test`、`npm run backup:typecheck` 和 `npm audit --audit-level=high`。装好 Playwright Chromium 后运行 `npm run companion:test-visual`、`node scripts/check-acu-ui.mjs`、`node scripts/check-backup-flow.mjs`、`node scripts/check-backup-flow.mjs domestic` 和 `npm run companion:test-viewport`。桌面浏览器环境另执行 `TAPNOW_LIFECYCLE=1 npm run companion:test-compat`。稳定版 Chrome 可用 `TAPNOW_UI_INSTALL=1` 在独立配置中加载解压目录。
 
-本地 115 项测试通过，依赖审计 0 漏洞。以 d89268b 为基线的 Companion 类型检查双方均零诊断。Chrome 157.0.8103.78 原生加载候选 ZIP 的解压目录，经典版、V2、桌面、移动、快速切换画布和重挂载通过。首次直接使用 root 启动兼容性检查被沙箱拒绝，稳定版命令行也未注入扩展，改用普通用户和扩展管理页加载后通过。首次合成色图截图失败后改为 Canvas 生成相同尺寸的 PNG，保留面板截图。真实 MV3 使用离线网络夹具核对同文异图、可见建议、重放、重试、更新、换稿、权限、换账号、缺回执和关图。合成结果仅证明协议和交互，真实建议质量及服务端学习需独立联测。
+本地 119 项测试通过，依赖审计 0 漏洞。以 d89268b 为基线的 Companion 类型检查双方均零诊断。Chrome 157.0.8103.78 原生加载候选 ZIP 的解压目录，经典版、V2、桌面、移动、快速切换画布和重挂载通过。首次直接使用 root 启动兼容性检查被沙箱拒绝，稳定版命令行也未注入扩展，改用普通用户和扩展管理页加载后通过。首次合成色图截图失败后改为 Canvas 生成相同尺寸的 PNG，保留面板截图。真实 MV3 使用离线网络夹具核对同文异图、可见建议、重放、重试、更新、换稿、权限、换账号、缺回执和关图。合成结果仅证明协议和交互，真实建议质量及服务端学习需独立联测。
+
+追加回归覆盖普通用户参考图未超限但产物图超限的场景。权限核验最长 20 秒，失败时显示降级提示。生成前分别定位可直接改词的地方和需要先修的参考图局部。无素材和可用上下文时，单字符占位输入在调用模型前拦截。短提示有图或可用文字时仍可审阅。
+
+`node scripts/replay-review-response.mjs SANITIZED_JSON EXTENSION_DIR MODE` 可使用本机净化后的 Responses 外壳离线复验。`legacy-error` 复现旧版取到首项空白，`skip` 验证无可审内容时零模型请求，`valid` 验证有可审内容时读取 `final_answer` 的正式摘要和建议。未完成、拒答和字段不完整的答复不生成审阅，不因解析失败自动重试。响应文件不入库。
 
 `scripts/check-visual-review.mjs` 导出 `runReview({ extensionDir, canvasId, nodeId, prompt, referenceImages, image, feedback, account, request })`。`referenceImages` 按原顺序接受文件路径或 Buffer，`image` 是可选已有结果，`feedback` 可省略。异步 `request(method, path, body, headers, account)` 接收去除授权头的请求，返回 `{ status, headers, body }`。浏览器侧拦截出站，回调由隔离联测环境提供。返回的 `requests` 含完整测试输入及图像，不得记录到普通日志或上传。禁止向真实账号写入合成记忆。
 

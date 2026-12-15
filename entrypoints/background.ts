@@ -3,7 +3,7 @@ import { defineBackground } from "wxt/utils/define-background";
 import { loadCompanionSettings } from "../utils/companion-settings";
 import { checkReviewImages, LlmRequestError, reviewWithLlm, TAPNOW_PREFIX } from "../utils/llm";
 import { accountBinding, feedbackLimit, observeImages, submitFeedback, videoTeam, type ReviewTicket } from "../utils/visual-review";
-import { ASTRA, type ReviewDraft } from "../utils/reviewer";
+import { ASTRA, hasReviewContent, type ReviewDraft } from "../utils/reviewer";
 import { prepareOriginal } from "../utils/review-image";
 import { messageListener } from "../utils/messages";
 import { TAPNOW_INTERNATIONAL_ORIGIN, tapnowOrigin } from "../utils/tapnow-site";
@@ -89,10 +89,19 @@ export default defineBackground(() => {
 
     let draft: ReviewDraft = message.draft;
     try {
-      const team = draft.imageMaterials?.length && !draft.videoMaterials?.length ? await videoTeam(settings, apiKey) : null;
+      let accessNotice = "";
+      const team = draft.imageMaterials?.length && !draft.videoMaterials?.length
+        ? await videoTeam(settings, apiKey, reason => {
+            accessNotice = `${reason}，本次按普通设置审阅，仅发送参考图，不提供团队反馈。可重新检测。`;
+          }) : null;
       // The legacy path only sends references. Never expand its billable media set.
-      if (!team) draft = { ...draft, imageMaterials: draft.imageMaterials?.filter(image => image.role !== "focused-node-output") };
+      if (!team) draft = { ...draft, outputOverflow: false,
+        imageMaterials: draft.imageMaterials?.filter(image => image.role !== "focused-node-output") };
       checkReviewImages(draft, settings.llmIncludeImages);
+      if (!hasReviewContent(draft, settings.llmIncludeImages)) {
+        const outputExcluded = message.draft.imageMaterials?.some((image: { role: string }) => image.role === "focused-node-output");
+        return { ok: false, skipped: true, error: `${accessNotice}${outputExcluded ? "已有结果未发送。" : ""}没有足够的可审内容，未调用模型。请补充创作目标或提供可发送的素材。` };
+      }
       if (draft.videoMaterials?.length && settings.llmIncludeImages) {
         draft = await prepareVideoMaterials(draft, browser.runtime, {
           baseUrl: settings.llmBaseUrl, apiKey, model: "gemini-3.5-flash-lite"
@@ -122,7 +131,7 @@ export default defineBackground(() => {
       }
       const binding = reviewId && team?.canWrite ? await accountBinding(reviewId, settings, apiKey) : "";
       let ticket: ReviewTicket | undefined;
-      let feedbackNotice = team && !team.canWrite ? "GYZ 团队经验只读，当前账号无反馈权限。" : "";
+      let feedbackNotice = team && !team.canWrite ? "GYZ 团队经验只读，当前账号无反馈权限。" : accessNotice;
       const result = await reviewWithLlm(draft, {
         apiKey,
         includeImages: settings.llmIncludeImages,

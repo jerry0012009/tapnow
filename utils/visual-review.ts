@@ -11,26 +11,32 @@ export interface ReviewTicket {
   binding: string;
 }
 
-export async function videoTeam(settings: ReviewSettings, key: string): Promise<{ canWrite: boolean } | null> {
+export async function videoTeam(settings: ReviewSettings, key: string, unavailable?: (reason: string) => void): Promise<{ canWrite: boolean } | null> {
   if (!key || !settings.enabled || !settings.llmEnabled || !settings.llmIncludeImages) return null;
+  let base: string;
+  try { base = normalizeAcuEndpoint(settings.llmBaseUrl); } catch { return null; }
+  const signal = AbortSignal.timeout(20_000);
   try {
-    const base = normalizeAcuEndpoint(settings.llmBaseUrl);
     const response = await fetch(`${base}/private-acu/tapnow-capabilities`, {
       method: "GET", cache: "no-store", credentials: "omit", redirect: "error",
-      headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(6000)
+      headers: { Authorization: `Bearer ${key}` }, signal
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      unavailable?.(`团队权限核验失败（HTTP ${response.status}）`);
+      return null;
+    }
     const value = await response.json();
     if (value?.version === 1 && value.team === "GYZ" && value.model === ASTRA && value.effort === "high" && typeof value.canWrite === "boolean") {
       return { canWrite: value.canWrite };
     }
-  } catch { /* Older deployments and non-ACU endpoints keep their original review path. */ }
+    if (value?.version !== 1 || value.team !== null || value.canWrite !== false) unavailable?.("未确认团队权限");
+  } catch { unavailable?.(signal.aborted ? "团队权限核验超时" : "团队权限核验失败"); }
   return null;
 }
 
 export function draftIdentity(draft: ReviewDraft) {
   return JSON.stringify([draft.canvasId, draft.nodeId, draft.nodeInfo?.updatedAt, draft.prompt, draft.promptSource,
-    draft.upstreamSummary, draft.referenceBindings, draft.imageOverflow, videoDraftIdentity(draft),
+    draft.upstreamSummary, draft.referenceBindings, draft.imageOverflow, draft.outputOverflow, videoDraftIdentity(draft),
     draft.imageMaterials?.map(i => [i.materialId, i.role, i.sourceNodeId, i.url, i.version])]);
 }
 

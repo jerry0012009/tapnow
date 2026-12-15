@@ -18,8 +18,8 @@ function mime(buffer) {
 // No live endpoint or credentials. An isolated evaluator can supply its own transport.
 export async function runReview({ extensionDir = path.join(root, ".output/companion/chrome-mv3"),
   canvasId: canvas = "00000000-0000-4000-8000-000000000139", nodeId = "image-target",
-  image, referenceImage, referenceImages = referenceImage ? [referenceImage] : [], prompt, feedback, account = "fixture", request, settings = {},
-  beforeReview, beforeFeedback, afterReview, timeout = 660_000 }) {
+  image, additionalOutputs = [], referenceImage, referenceImages = referenceImage ? [referenceImage] : [], prompt, feedback, account = "fixture", request, settings = {},
+  beforeReview, beforeFeedback, afterReview, timeout = 690_000 }) {
   assert.match(canvas, /^[0-9a-f-]{36}$/i);
   assert.match(nodeId, /^[\w-]+$/);
   const extension = path.resolve(extensionDir);
@@ -38,6 +38,8 @@ export async function runReview({ extensionDir = path.join(root, ".output/compan
     const current = { image: image && await bytes(image), version: "v1", failImage: false };
     const refs = await Promise.all(referenceImages.map(async (value, i) => ({ id: `image-ref-${i + 1}`,
       src: `https://files.tapnow.media/reference-${i + 1}`, data: await bytes(value) })));
+    const outputs = await Promise.all(additionalOutputs.map(async (value, i) => ({
+      src: `https://files.tapnow.media/extra-${i}`, data: await bytes(value) })));
     for (const data of [current.image, ...refs.map(ref => ref.data)].filter(Boolean)) mime(data);
     await context.route("**/*", async route => {
       const req = route.request();
@@ -56,13 +58,14 @@ export async function runReview({ extensionDir = path.join(root, ".output/compan
           return route.abort();
         }
       }
-      const data = req.url() === source || req.url() === `${source}?variant_name=preview` ? current.image : refs.find(ref => ref.src === req.url())?.data;
+      const data = req.url() === source || req.url() === `${source}?variant_name=preview` ? current.image : [...refs, ...outputs].find(ref => ref.src === req.url())?.data;
       if (data) return route.fulfill({
         status: current.failImage ? 404 : 200, contentType: mime(data), headers: { "access-control-allow-origin": origin,
           "access-control-allow-credentials": "true", "cache-control": "no-store" }, body: data });
       if (url.origin !== origin) return route.abort("blockedbyclient");
       if (url.pathname.startsWith("/api/canvas/")) return route.fulfill({ json: { data: {
-        nodes: [{ id: nodeId, type: "image", updated_at: current.version, data: { prompt: "saved goal", src: image ? source : undefined } },
+        nodes: [{ id: nodeId, type: "image", updated_at: current.version, data: { prompt: "saved goal", src: image ? source : undefined,
+          options: outputs.map(output => output.src) } },
           ...refs.map(({ id, src }) => ({ id, type: "image", data: { src } }))],
         connections: refs.map(({ id }) => ({ id: `link-${id}`, source: id, target: nodeId })),
         relations: { [nodeId]: { incoming: refs.map(ref => ref.id) } }
@@ -144,6 +147,12 @@ async function checkVisualReview() {
     return { status: 200, headers: reviewed, body: { output_text: body.text ? assistant : facts } };
   }
   const options = { image: red, referenceImage: blue, prompt, request, timeout: 40_000 };
+  const empty = await runReview({ prompt: "?", request, timeout: 40_000 });
+  assert.equal(empty.requests.length, 0);
+  assert.match(empty.summary, /没有足够的可审内容/);
+  const short = await runReview({ ...options, image: null, prompt: "?" });
+  assert.equal(short.requests.length, 4);
+  assert.ok(short.requests.at(-1).body.input[0].content[1].image_url === url(blue));
   const first = await runReview({ ...options, feedback, afterReview: async ({ page, requests, worker }) => {
     const form = page.locator(".feedback");
     const debug = JSON.parse(await page.locator(".debug pre").textContent());
@@ -192,6 +201,7 @@ async function checkVisualReview() {
   assert.match(recall.body.context, /结果图为红色/);
   assert.ok(!recall.body.context.includes("base64"));
   assert.ok(review.body.instructions.includes(quote));
+  assert.match(review.body.instructions, /改提示词.*先修素材.*哪张参考图哪个局部/);
   const [task, ref, output] = review.body.input[0].content;
   const draft = JSON.parse(task.text);
   assert.equal(draft.prompt, prompt);
@@ -232,6 +242,20 @@ async function checkVisualReview() {
   assert.equal(ordinary.requests[2].body.model, "gpt-6.1-sol");
   assert.ok(!ordinary.requests[2].body.reasoning);
   assert.ok(!JSON.stringify(ordinary.requests).includes(url(red)));
+  const unavailable = await runReview({ ...options, request: async (method, ...args) => method === "GET"
+    ? { status: 503, body: {} } : request(method, ...args),
+    afterReview: async ({ page }) => assert.match(await page.locator(".body").innerText(), /团队权限核验失败.*普通设置/) });
+  assert.equal(unavailable.requests[2].body.model, "gpt-6.1-sol");
+  assert.ok(!JSON.stringify(unavailable.requests).includes(url(red)));
+  const large = Buffer.concat([red, Buffer.alloc(7_700_000)]);
+  const overflow = { ...options, image: large, additionalOutputs: [large] };
+  const ordinaryLarge = await runReview({ ...overflow, request: async (method, ...args) => method === "GET"
+    ? { status: 200, body: { version: 1, team: null, canWrite: false } } : request(method, ...args) });
+  assert.equal(ordinaryLarge.requests.length, 3);
+  assert.deepEqual(ordinaryLarge.requests[2].body.input[0].content.filter(part => part.type === "input_image").map(part => part.image_url), [url(blue)]);
+  const teamLarge = await runReview(overflow);
+  assert.match(teamLarge.summary, /超过审阅上限/);
+  assert.equal(teamLarge.requests.filter(call => call.method === "POST").length, 0);
   const readOnly = await runReview({ ...options, image: null, referenceImages: [red, blue], request: async (method, ...args) => method === "GET"
     ? { status: 200, body: { ...capability, canWrite: false } } : request(method, ...args),
     afterReview: async ({ page }) => assert.equal(await page.locator(".feedback").count(), 0) });

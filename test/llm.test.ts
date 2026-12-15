@@ -52,6 +52,54 @@ test("extracts structured text from Responses and Chat Completions", () => {
   );
 });
 
+const reviewText = JSON.stringify({ decision: "warn", summary: "最终审阅", issues: [], suggestions: ["调整背景"] });
+const answer = (text: string, phase?: string) => ({ type: "message", role: "assistant", phase,
+  status: "completed", content: [{ type: "output_text", text }] });
+
+test("blank assistant turn followed by reasoning and a valid final answer", () => {
+  const payload = { status: "completed", output: [answer(" "), { type: "reasoning", content: [] }, answer(reviewText, "final_answer")] };
+  assert.equal(llmInternals.responseText(payload), reviewText);
+  assert.equal(llmInternals.parseJson(llmInternals.responseText(payload)).summary, "最终审阅");
+});
+
+test("only the completed assistant answer is used for review and exact feedback replay", async () => {
+  const final = answer(reviewText, "final_answer");
+  final.content = [{ type: "output_text", text: reviewText.slice(0, 9) }, { type: "output_text", text: reviewText.slice(9) }];
+  const payload = { status: "completed", output_text: "progress", output: [
+    { type: "reasoning", content: [{ type: "reasoning_text", text: "intermediate" }] },
+    answer("checking", "commentary"), final
+  ] };
+  let original = "";
+  const result = await reviewWithLlm({ prompt: "检查画面" }, {
+    apiKey: "fixture", baseUrl: "https://acu.best/v1", protocol: "responses", model: "fixture", includeImages: false
+  }, { fetchImpl: async () => Response.json(payload), onReviewed: text => { original = text; } });
+  assert.equal(result.summary, "最终审阅");
+  assert.equal(original, reviewText);
+  assert.equal(llmInternals.responsesStreamText(`data: ${JSON.stringify({ type: "response.completed", response: payload })}\n\n`), reviewText);
+});
+
+test("invalid, refused, incomplete and intermediate-only HTTP 200 responses cannot fabricate reviews or trigger retries", async () => {
+  for (const payload of [
+    { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: reviewText },
+    { status: "failed", output_text: reviewText },
+    { status: "completed", output: [{ ...answer(reviewText), status: "incomplete" }] },
+    { output: [answer(reviewText, "commentary")] },
+    { output: [{ type: "message", role: "assistant", content: [{ type: "refusal", refusal: "fixture" }] }] },
+    { output_text: "{}" }, { output_text: "[]" }, { output_text: "not a review" },
+    { output_text: JSON.stringify({ summary: "missing fields" }) },
+    { output_text: JSON.stringify({ ...JSON.parse(reviewText), suggestions: [{}] }) }
+  ]) {
+    let calls = 0;
+    let issued = false;
+    await assert.rejects(reviewWithLlm({ prompt: "审阅目标" }, {
+      apiKey: "fixture", baseUrl: "https://acu.best/v1", protocol: "responses", model: "fixture", includeImages: false
+    }, { fetchImpl: async () => { calls++; return Response.json(payload); }, onReviewed: () => { issued = true; } }),
+    (error: any) => error.diagnostics?.responseStatus === 200 && !error.diagnostics?.timedOut);
+    assert.equal(calls, 1);
+    assert.equal(issued, false);
+  }
+});
+
 test("extracts structured text from a Responses event stream", () => {
   const result = JSON.stringify({
     decision: "allow",

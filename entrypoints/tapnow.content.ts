@@ -70,6 +70,7 @@ interface LlmResponse {
     omittedFrames?: number;
   }>;
   ok: boolean;
+  skipped?: boolean;
   error?: string;
   diagnostics?: LlmRequestDiagnostics;
   result?: {
@@ -936,6 +937,7 @@ export default defineContentScript({
         const imageMaterials: NonNullable<ReviewDraft["imageMaterials"]> = [];
         const videoMaterials: NonNullable<ReviewDraft["videoMaterials"]> = [];
         let imageOverflow = false;
+        let outputOverflow = false;
         const addImageMaterial = (candidate: {
           url: string;
           alt?: string;
@@ -959,7 +961,8 @@ export default defineContentScript({
             return null;
           }
           if (imageMaterials.length >= MAX_REVIEW_IMAGE_MATERIALS) {
-            imageOverflow = true;
+            if (candidate.role === "focused-node-output") outputOverflow = true;
+            else imageOverflow = true;
             return null;
           }
           if (!/^https?:\/\//i.test(url)) return null;
@@ -1072,6 +1075,7 @@ export default defineContentScript({
           textMaterialSources,
           imageMaterials,
           imageOverflow,
+          outputOverflow,
           videoMaterials,
           nodeInfo: apiFocusInfo,
           incomingNodes: incomingInfos,
@@ -1118,7 +1122,12 @@ export default defineContentScript({
           }
           const captured = await captureImage(image.url);
           chars += captured.dataUrl?.length || 0;
-          if (chars > MAX_IMAGE_DATA_URL_CHARS) return { ...draft, imageOverflow: true };
+          if (chars > MAX_IMAGE_DATA_URL_CHARS) {
+            // References precede outputs. Keep them intact for the reference-only path.
+            if (image.role !== "focused-node-output") return { ...draft, imageOverflow: true };
+            return { ...draft, outputOverflow: true,
+              imageMaterials: [...imageMaterials, ...draft.imageMaterials.slice(imageMaterials.length)] };
+          }
           imageMaterials.push({
             ...image,
             version: captured.dataUrl ? await digest(captured.dataUrl) : undefined,
@@ -1172,7 +1181,7 @@ export default defineContentScript({
         const llmHtml = llm
           ? `<div class="llm"><div class="label">${llm.teamReview ? "GYZ 团队审阅" : "LLM 审阅"} · ${escapeHtml(llm.model)}${llm.teamReview ? " · high" : ""}</div><div class="context">${escapeHtml(llm.summary)}</div></div>`
           : llmError
-            ? `<div class="llm"><div class="label">LLM 审阅</div><div class="issue"><strong>调用失败</strong><span>${escapeHtml(llmError)}</span></div></div>`
+            ? `<div class="llm"><div class="label">LLM 审阅</div><div class="issue"><strong>${llmCalled ? "调用失败" : "未发起审阅"}</strong><span>${escapeHtml(llmError)}</span></div></div>`
             : "";
         const imageCount = draft.imageMaterials?.length || 0;
         const referenceImageCount =
@@ -1208,8 +1217,8 @@ export default defineContentScript({
             : `文字 ${draft.textMaterials?.length || 0} 项 · 图片 ${imageCount} 项（引用 ${referenceImageCount}，产物 ${outputImageCount}） · 正在检查图片可发送性`
           : `文字 ${draft.textMaterials?.length || 0} 项 · 图片 ${imageCount} 项（引用 ${referenceImageCount}，产物 ${outputImageCount}） · 图片发送未开启`;
         const imageNotice = state.settings.llmIncludeImages
-          ? draft.imageOverflow ? "图片超出审阅预算，请减少素材后重试。"
-            : llm ? `已发送 ${payloadStats.sentCount} 张图片。${outputImageCount && !llm.teamReview ? `当前审阅范围仅含参考图，${outputImageCount} 张已有结果未发送，无法评价。` : ""}`
+          ? llm ? `已发送 ${payloadStats.sentCount} 张图片。${(outputImageCount || draft.outputOverflow) && !llm.teamReview ? "当前审阅范围仅含参考图，已有结果未发送，无法评价。" : ""}`
+            : draft.imageOverflow || draft.outputOverflow ? "图片超出审阅预算，请减少素材后重试。"
             : requestDiagnostics?.phase === "started"
             ? `正在请求 LLM 审阅，已等待 ${Math.floor(
                 (requestDiagnostics.durationMs || 0) / 1000
@@ -1432,7 +1441,7 @@ export default defineContentScript({
         draft: ReviewDraft,
         clientRequestId: string
       ): Promise<LlmResponse> {
-        const timeoutMs = LLM_REQUEST_TIMEOUT_MS + (draft.videoMaterials?.length ? 235_000 : 53_000 + LLM_REQUEST_TIMEOUT_MS);
+        const timeoutMs = LLM_REQUEST_TIMEOUT_MS + (draft.videoMaterials?.length ? 235_000 : 75_000 + LLM_REQUEST_TIMEOUT_MS);
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
@@ -1615,7 +1624,7 @@ export default defineContentScript({
               response?.ok ? response.result || null : null,
               response?.error || "",
               prepareImages,
-              true,
+              !response?.skipped,
               responseDiagnostics
             );
             if (response?.ok && response.result) showFeedback(draft, response, sequence);

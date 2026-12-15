@@ -60,6 +60,7 @@ export interface ReviewReferenceBinding {
 
 export interface ReviewDraft {
   imageOverflow?: boolean;
+  outputOverflow?: boolean;
   visualFacts?: string;
   videoMaterials?: Array<{
     materialId: string;
@@ -334,4 +335,13 @@ export function reviewDraft(
     suggestions: [...new Set(suggestions)],
     checkedAt: new Date().toISOString()
   };
+}
+
+export function hasReviewContent(draft: ReviewDraft, includeImages: boolean): boolean {
+  if (includeImages && (draft.imageMaterials?.length || draft.videoMaterials?.length)) return true;
+  // Count actual material, not node IDs, generated labels or template punctuation.
+  return [draft.prompt, draft.nodeInfo?.text, ...(draft.textMaterials || [])].some(value => {
+    const text = String(value || "").replace(/\{\{\s*image\s*\d+\s*\}\}/gi, "");
+    return (text.match(/[\p{L}\p{N}]/gu)?.length ?? 0) > 1;
+  });
 }
