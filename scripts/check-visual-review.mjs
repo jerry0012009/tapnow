@@ -18,7 +18,7 @@ function mime(buffer) {
 // No live endpoint or credentials. An isolated evaluator can supply its own transport.
 export async function runReview({ extensionDir = path.join(root, ".output/companion/chrome-mv3"),
   canvasId: canvas = "00000000-0000-4000-8000-000000000139", nodeId = "image-target",
-  nodeType = "image", nodeText = "",
+  nodeType = "image", nodeText = "", upstreamText, video = false, referenceVideoCount = 0,
   image, additionalOutputs = [], referenceImage, referenceImages = referenceImage ? [referenceImage] : [], prompt, feedback, account = "fixture", request, settings = {},
   beforeReview, beforeFeedback, afterReview, timeout = 690_000 }) {
   assert.match(canvas, /^[0-9a-f-]{36}$/i);
@@ -39,6 +39,8 @@ export async function runReview({ extensionDir = path.join(root, ".output/compan
     const current = { image: image && await bytes(image), nodeText, version: "v1", failImage: false };
     const refs = await Promise.all(referenceImages.map(async (value, i) => ({ id: `image-ref-${i + 1}`,
       src: `https://files.tapnow.media/reference-${i + 1}`, data: await bytes(value) })));
+    const videoRefs = Array.from({ length: referenceVideoCount }, (_, i) => ({ id: `video-ref-${i + 1}`,
+      src: `https://files.tapnow.media/reference-${i + 1}.mp4` }));
     const outputs = await Promise.all(additionalOutputs.map(async (value, i) => ({
       src: `https://files.tapnow.media/extra-${i}`, data: await bytes(value) })));
     for (const data of [current.image, ...refs.map(ref => ref.data)].filter(Boolean)) mime(data);
@@ -65,10 +67,14 @@ export async function runReview({ extensionDir = path.join(root, ".output/compan
           "access-control-allow-credentials": "true", "cache-control": "no-store" }, body: data });
       if (url.origin !== origin) return route.abort("blockedbyclient");
       if (url.pathname.startsWith("/api/canvas/")) return route.fulfill({ json: { data: {
-        nodes: [{ id: nodeId, type: nodeType, updated_at: current.version, data: { prompt: "saved goal", text: current.nodeText, src: image ? source : undefined,
+        nodes: [{ id: nodeId, type: nodeType, updated_at: current.version, data: { prompt: "saved goal", text: current.nodeText,
+          src: video ? `${source}.mp4` : image ? source : undefined,
           options: outputs.map(output => output.src) } },
+          ...(upstreamText ? [{ id: "text-upstream", type: "text", data: { prompt: "UPSTREAM-INPUT", text: upstreamText } }] : []),
+          ...videoRefs.map(({ id, src }) => ({ id, type: "video", data: { src } })),
           ...refs.map(({ id, src }) => ({ id, type: "image", data: { src } }))],
-        connections: refs.map(({ id }) => ({ id: `link-${id}`, source: id, target: nodeId })),
+        connections: [...[...refs, ...videoRefs].map(({ id }) => ({ id: `link-${id}`, source: id, target: nodeId })),
+          ...(upstreamText ? [{ id: "link-text", source: "text-upstream", target: nodeId }] : [])],
         relations: { [nodeId]: { incoming: refs.map(ref => ref.id) } }
       } } });
       if (url.pathname !== `/canvas/${canvas}`) return route.abort();

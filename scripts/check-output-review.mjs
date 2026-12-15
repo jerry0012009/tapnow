@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { runReview } from "./check-visual-review.mjs";
+
+const extensionDir = process.env.TAPNOW_TEST_EXTENSION;
+const baseline = process.argv.includes("--baseline");
+const browser = await chromium.launch({ headless: true });
+const page = await browser.newPage();
+const [image, reference, frame] = await page.evaluate(() => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 120;
+  const ctx = canvas.getContext("2d");
+  return ["red", "blue", "green"].map((color, i) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL(i === 2 ? "image/jpeg" : "image/png");
+  });
+});
+await browser.close();
+const bytes = url => Buffer.from(url.split(",")[1], "base64");
+const upstream = "UPSTREAM-OUTPUT: render an unrelated scene";
+const goal = "人物面向窗户，保留窗外蓝色天空。";
+const capability = { version: 1, team: "GYZ", canWrite: true, model: "gpt-6.3-astra", effort: "high" };
+
+async function exercise({ video, prompt, upstreamText, enabled = true, team = true, failVideo = false, referenceVideoCount = 0 }) {
+  const summary = "仅依据输出核对主体与背景的关系";
+  let samples;
+  const result = await runReview({ extensionDir, video, referenceVideoCount, nodeType: video ? "video" : "image",
+    nodeId: video ? "video-result" : "image-result", image: video ? undefined : bytes(image),
+    referenceImage: bytes(reference), prompt, upstreamText, settings: { llmIncludeImages: enabled }, timeout: 45_000,
+    beforeReview: ({ worker }) => worker.evaluate(({ frame, failVideo }) => {
+      self.samples = 0;
+      chrome.runtime.sendNativeMessage = async (host, message) => {
+        const path = self.samples ? `/reference-${self.samples}.mp4` : "/current.mp4";
+        if (host !== "com.acucompute.video" || message.action !== "video-frames" || !message.url.endsWith(path)) throw Error("unexpected media");
+        self.samples++;
+        return failVideo ? { ok: false, error: "fixture failure" } : { ok: true, audio: { status: "no_audio", analyzed: false },
+          content: [{ type: "text", text: "### Frame at 00:00:02" }, { type: "image", mimeType: "image/jpeg", data: frame.split(",")[1] }] };
+      };
+    }, { frame, failVideo }),
+    request: async (method, endpoint, body) => {
+      if (method === "GET") return { status: 200, body: team ? capability : { version: 1, team: null, canWrite: false } };
+      if (endpoint.endsWith("creative-assist")) return { status: body.prompt?.trim() ? 200 : 503, body: { status: "no_match" } };
+      assert.equal(endpoint, "/v1/responses");
+      return { status: 200, body: { output_text: body.text ? JSON.stringify({ decision: "warn", summary, issues: [], suggestions: ["对照局部复核"] }) : "MODEL-FACTS" } };
+    },
+    afterReview: async ({ page, worker }) => {
+      samples = await worker.evaluate(() => self.samples);
+      if (!baseline && team && enabled && !failVideo) {
+        assert.match(await page.locator(".llm").innerText(), new RegExp(summary));
+        assert.match(await page.locator(".body").innerText(), prompt ? /对照提示词/ : /直接审阅/);
+      }
+    }
+  });
+  const responses = result.requests.filter(call => call.path.endsWith("responses"));
+  const recalls = result.requests.filter(call => call.path.endsWith("creative-assist"));
+  const finals = responses.filter(call => call.body.text);
+  const final = finals[0]?.body;
+  const task = final && JSON.parse(final.input[0].content[0].text);
+  console.log({ version: result.version, video, hasGoal: Boolean(prompt), upstream: Boolean(upstreamText), enabled, team, failVideo,
+    samples, responses: responses.length, recalls: recalls.length, source: task?.prompt_source, learned: Boolean(final?.metadata?.acu_tapnow_learn) });
+  assert.equal(samples, video && enabled ? Math.min(3, 1 + referenceVideoCount) : 0);
+  if (baseline) {
+    assert.equal(task.prompt, upstreamText || "");
+    assert.equal(recalls[0].body.prompt, upstreamText || "");
+    assert.match(final.instructions, /运行前/);
+    return;
+  }
+  if ((!prompt && (!enabled || (!team && !video))) || failVideo) {
+    assert.equal(result.requests.filter(call => call.method === "POST").length, 0);
+    assert.match(result.summary, /发送已关闭|当前结果未发送/);
+    return;
+  }
+  assert.equal(finals.length, 1);
+  assert.equal(task.prompt, prompt);
+  assert.equal(task.prompt_source, prompt ? "focused-node-input" : null);
+  assert.equal(final.model, team ? capability.model : "gpt-6.1-sol");
+  assert.equal(final.metadata?.acu_tapnow, team ? "review_v1" : undefined);
+  assert.equal(final.reasoning?.effort, team ? "high" : undefined);
+  assert.doesNotMatch(final.input[0].content[0].text, /saved goal|UPSTREAM-INPUT|MODEL-FACTS/);
+  assert.equal(final.metadata?.acu_tapnow_learn, team && prompt ? "prompt_v1" : undefined);
+  assert.equal(recalls.length, Number(Boolean(prompt)));
+  assert.equal(responses.length, 1 + Number(Boolean(team && prompt && enabled && !video)));
+  if (prompt) assert.equal(recalls[0].body.prompt, prompt);
+  if (upstreamText) assert.ok(task.upstream_context.includes(upstreamText));
+  const images = final.input[0].content.filter(part => part.type === "input_image").map(part => part.image_url);
+  if (!enabled) {
+    assert.deepEqual(images, []);
+    assert.doesNotMatch(JSON.stringify(result.requests), /data:image|files\.tapnow|input_image/);
+  } else if (video) {
+    assert.deepEqual(images, [reference, ...Array(samples).fill(frame)]);
+    assert.equal(task.video_materials[0].role, "focused-video-output-unbound");
+    assert.deepEqual(task.video_materials[0].sampled_timestamps, ["00:00:02"]);
+    if (referenceVideoCount) {
+      assert.equal(task.video_materials[1].role, "upstream-video-reference");
+      assert.match(task.video_materials.at(-1).error, /最多读取三个视频/);
+      assert.doesNotMatch(final.instructions, /video-2 @/);
+    }
+  } else {
+    assert.deepEqual(images, team ? [reference, image] : [reference]);
+    assert.equal(task.image_materials[0].role, "upstream-reference");
+    if (team) assert.equal(task.image_materials[1].role, "focused-node-output");
+  }
+  if ((team || video) && enabled) {
+    assert.match(final.instructions, /已生成/);
+    assert.match(final.instructions, prompt ? /逐项核对/ : /没有提供当前节点提示词/);
+    assert.doesNotMatch(final.instructions, /在运行前发现/);
+  }
+}
+
+for (const video of [false, true]) {
+  await exercise({ video, prompt: "", upstreamText: upstream });
+  await exercise({ video, prompt: "" });
+  if (baseline) continue;
+  await exercise({ video, prompt: goal, upstreamText: upstream });
+  await exercise({ video, prompt: "", enabled: false });
+  await exercise({ video, prompt: goal, enabled: false });
+  await exercise({ video, prompt: goal, team: false });
+  await exercise({ video, prompt: "", upstreamText: upstream, team: false });
+}
+if (!baseline) {
+  await exercise({ video: true, prompt: "", failVideo: true });
+  await exercise({ video: true, prompt: "", referenceVideoCount: 3 });
+}
