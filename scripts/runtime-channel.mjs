@@ -1,15 +1,57 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { BlobReader, TextWriter, ZipReader } from "@zip.js/zip.js";
 
-// Run only after zip builds without a bundled trial key. Only source and these
-// two verified outputs belong in the separate acu-tapnow distribution repository.
+// Both editions are built and tested. Only stage assets selected for publication.
 if (process.env.TAPNOW_TRIAL_KEY_FILE) throw new Error("Runtime channel must not contain a trial key");
-const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+const { name: packageName, version } = JSON.parse(readFileSync("package.json", "utf8"));
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid version");
-const packages = Object.fromEntries(["companion", "backup"].map(edition => {
+const identities = JSON.parse(readFileSync("extension-identities.json", "utf8"));
+const companionOnly = version === "0.1.36";
+// The published Runtime ZIP differs from the same-version development build.
+const retainedBackup = {
+  version: "0.1.35",
+  url: "https://github.com/jerry0012009/acu-tapnow/releases/download/v0.1.35/tapnow-backup-0.1.35-chrome.zip",
+  sha256: "f8617f5995532f9d324a5d7fca0ff772a2ce19ec6e7da0c6a9777f2462298d64",
+  size: 198691
+};
+if (companionOnly) {
+  for (const [edition, id] of Object.entries({ backup: "lohhkeighnafehcjelhlimegfgpelghg", companion: "illffggofpdcjmdcenajnbmnokoclabh" })) {
+    const hash = createHash("sha256").update(Buffer.from(identities[edition].key, "base64")).digest("hex");
+    const derived = [...hash.slice(0, 32)].map(c => String.fromCharCode(97 + parseInt(c, 16))).join("");
+    if (identities[edition].id !== id || derived !== id) throw new Error("Unexpected Runtime extension identity");
+  }
+  if (existsSync("runtime-channel.json")) {
+    const previous = JSON.parse(readFileSync("runtime-channel.json", "utf8"));
+    if (previous.schema !== 1 || !isDeepStrictEqual(previous.packages?.backup, retainedBackup)) {
+      throw new Error("Backup catalog differs from verified 0.1.35");
+    }
+  }
+}
+const packages = {};
+const assets = new Map();
+for (const edition of companionOnly ? ["companion"] : ["companion", "backup"]) {
   const name = `tapnow-${edition}-${version}-chrome.zip`;
   const body = readFileSync(`releases/${name}`);
-  return [edition, { version, url: `https://github.com/jerry0012009/acu-tapnow/releases/download/v${version}/${name}`,
-    sha256: createHash("sha256").update(body).digest("hex"), size: body.length }];
-}));
-writeFileSync("runtime-channel.json", JSON.stringify({ schema: 1, packages }, null, 2) + "\n");
+  const built = readFileSync(`.output/${edition}/${packageName}-${version}-chrome.zip`);
+  if (!body.equals(built)) throw new Error(`Release ZIP differs from verified build: ${name}`);
+  const reader = new ZipReader(new BlobReader(new Blob([body])));
+  try {
+    const entry = (await reader.getEntries()).find(file => file.filename === "manifest.json");
+    const manifest = JSON.parse(await entry.getData(new TextWriter()));
+    if (manifest.version !== version || manifest.key !== identities[edition].key) throw new Error(`Wrong version or identity: ${name}`);
+  } finally { await reader.close(); }
+  packages[edition] = { version, url: `https://github.com/jerry0012009/acu-tapnow/releases/download/v${version}/${name}`,
+    sha256: createHash("sha256").update(body).digest("hex"), size: body.length };
+  assets.set(name, body);
+}
+if (companionOnly) packages.backup = retainedBackup;
+const channel = JSON.stringify({ schema: 1, packages }, null, 2) + "\n";
+if (process.argv.includes("--stage")) {
+  mkdirSync("runtime-release"); // Refuse to mix stale archives into a new release.
+  assets.set("runtime-channel.json", channel);
+  for (const [name, data] of assets) writeFileSync(`runtime-release/${name}`, data);
+} else {
+  writeFileSync("runtime-channel.json", channel);
+}
