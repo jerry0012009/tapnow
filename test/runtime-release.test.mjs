@@ -20,7 +20,7 @@ const backup = { version: "0.1.35", size: 198691,
   url: "https://github.com/jerry0012009/acu-tapnow/releases/download/v0.1.35/tapnow-backup-0.1.35-chrome.zip" };
 const identities = JSON.parse(fs.readFileSync("extension-identities.json", "utf8"));
 
-async function fixture(t, version = "0.1.36") {
+async function fixture(t, version) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "tapnow-scope-"));
   t.after(() => fs.rmSync(cwd, { force: true, recursive: true }));
   const file = name => path.join(cwd, name);
@@ -42,22 +42,28 @@ async function fixture(t, version = "0.1.36") {
   return { file, previous, stage, json };
 }
 
-test("0.1.36 publishes only Companion and the catalog, with the verified previous Backup", async t => {
-  const { file, stage } = await fixture(t);
-  const archive = "tapnow-companion-0.1.36-chrome.zip";
-  stage();
-  assert.deepEqual(fs.readdirSync(file("runtime-release")).sort(), ["runtime-channel.json", archive]);
-  const { packages } = JSON.parse(fs.readFileSync(file("runtime-release/runtime-channel.json")));
-  assert.deepEqual(packages.backup, backup);
-  const body = fs.readFileSync(file(`runtime-release/${archive}`));
-  assert.equal(packages.companion.sha256, createHash("sha256").update(body).digest("hex"));
-  assert.equal(packages.companion.size, body.length);
-  assert.equal(packages.companion.version, "0.1.36");
-  assert.throws(stage, /EEXIST/);
-});
+for (const version of ["0.1.36", "0.1.37"]) {
+  test(`${version} publishes only Companion and the catalog, with the verified previous Backup`, async t => {
+    const { file, stage } = await fixture(t, version);
+    const archive = `tapnow-companion-${version}-chrome.zip`;
+    stage();
+    assert.deepEqual(fs.readdirSync(file("runtime-release")).sort(), ["runtime-channel.json", archive]);
+    const { packages } = JSON.parse(fs.readFileSync(file("runtime-release/runtime-channel.json")));
+    assert.deepEqual(packages.backup, backup);
+    const body = fs.readFileSync(file(`runtime-release/${archive}`));
+    assert.equal(packages.companion.sha256, createHash("sha256").update(body).digest("hex"));
+    assert.equal(packages.companion.size, body.length);
+    assert.equal(packages.companion.version, version);
+    assert.equal(packages.companion.url, `https://github.com/jerry0012009/acu-tapnow/releases/download/v${version}/${archive}`);
+    assert.throws(stage, /EEXIST/);
+  });
+  test(`${version} rejects drift in retained version, hash, URL, size, fixed key and new ZIP`, async t => {
+    await checkDrift(t, version);
+  });
+}
 
-test("reject drift in retained version, hash, URL, size, fixed key and new ZIP", async t => {
-  const { file, stage, previous, json } = await fixture(t);
+async function checkDrift(t, version) {
+  const { file, stage, previous, json } = await fixture(t, version);
   for (const change of [{ version: "0.1.36" }, { sha256: "a".repeat(64) }, { url: "https://example.com" }, { size: 1 }]) {
     previous({ ...backup, ...change });
     assert.throws(stage, /Backup catalog differs/);
@@ -66,24 +72,25 @@ test("reject drift in retained version, hash, URL, size, fixed key and new ZIP",
   json("extension-identities.json", { ...identities, backup: { ...identities.backup, key: identities.companion.key } });
   assert.throws(stage, /Unexpected Runtime extension identity/);
   json("extension-identities.json", identities);
-  fs.appendFileSync(file("releases/tapnow-companion-0.1.36-chrome.zip"), "corrupt");
+  const archive = file(`releases/tapnow-companion-${version}-chrome.zip`);
+  fs.appendFileSync(archive, "corrupt");
   assert.throws(stage, /ZIP differs/);
   const writer = new ZipWriter(new Uint8ArrayWriter());
   await writer.add("manifest.json", new TextReader(JSON.stringify({ version: "0.1.35", key: identities.companion.key })));
   const wrongVersion = await writer.close();
-  fs.writeFileSync(file(".output/companion/fixture-0.1.36-chrome.zip"), wrongVersion);
-  fs.writeFileSync(file("releases/tapnow-companion-0.1.36-chrome.zip"), wrongVersion);
+  fs.writeFileSync(file(`.output/companion/fixture-${version}-chrome.zip`), wrongVersion);
+  fs.writeFileSync(archive, wrongVersion);
   assert.throws(stage, /Wrong version or identity/);
   assert.ok(!fs.existsSync(file("runtime-release")));
-});
+}
 
 test("normal dual releases keep both current ZIPs and exclude unrelated files", async t => {
-  const { file, stage } = await fixture(t, "0.1.37");
+  const { file, stage } = await fixture(t, "0.1.38");
   fs.writeFileSync(file("releases/unrelated-chrome.zip"), "old");
   stage();
   assert.deepEqual(fs.readdirSync(file("runtime-release")).sort(), ["runtime-channel.json",
-    "tapnow-backup-0.1.37-chrome.zip", "tapnow-companion-0.1.37-chrome.zip"]);
+    "tapnow-backup-0.1.38-chrome.zip", "tapnow-companion-0.1.38-chrome.zip"]);
   const { packages } = JSON.parse(fs.readFileSync(file("runtime-release/runtime-channel.json")));
-  assert.equal(packages.backup.version, "0.1.37");
-  assert.equal(packages.companion.version, "0.1.37");
+  assert.equal(packages.backup.version, "0.1.38");
+  assert.equal(packages.companion.version, "0.1.38");
 });
