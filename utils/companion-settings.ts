@@ -29,8 +29,8 @@ export async function loadCompanionSettings(
   ]);
   if (local.companionTrialDefaultsVersion !== TRIAL_DEFAULTS_VERSION) {
     const update = {
-      llmEnabled: true,
-      llmIncludeImages: true,
+      llmEnabled: saved.llmEnabled !== false,
+      llmIncludeImages: saved.llmIncludeImages !== false,
       llmModel: !saved.llmModel || saved.llmModel === "gpt-5.6-luna"
         ? DEFAULT_SETTINGS.llmModel
         : saved.llmModel

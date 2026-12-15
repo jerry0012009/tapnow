@@ -59,6 +59,9 @@ export interface ReviewReferenceBinding {
 }
 
 export interface ReviewDraft {
+  imageOverflow?: boolean;
+  outputOverflow?: boolean;
+  visualFacts?: string;
   videoMaterials?: Array<{
     materialId: string;
     url: string;
@@ -98,6 +101,7 @@ export interface ReviewDraft {
     role?: string;
   }>;
   imageMaterials?: Array<{
+    version?: string;
     materialId?: string;
     url: string;
     alt?: string;
@@ -117,6 +121,11 @@ export interface ReviewDraft {
       method: string;
       originalBytes?: number | null;
       preparedBytes?: number | null;
+      originalWidth?: number;
+      originalHeight?: number;
+      preparedWidth?: number;
+      preparedHeight?: number;
+      scale?: number;
     };
   }>;
   nodeInfo?: ReviewNodeInfo | null;
@@ -214,6 +223,8 @@ export function inferNodeTypeFromId(value: unknown): string | null {
   return match?.[1] || null;
 }
 
+export const ASTRA = "gpt-6.3-astra";
+
 export const DEFAULT_SETTINGS: ReviewSettings = {
   enabled: true,
   requiredTerms: [],
@@ -268,7 +279,7 @@ export function reviewDraft(
   const issues: ReviewIssue[] = [];
   const suggestions: string[] = [];
 
-  if (!prompt && !draft.videoMaterials?.length) {
+  if (!prompt && !draft.videoMaterials?.length && !draft.imageMaterials?.length) {
     issues.push({
       severity: "block",
       code: "empty-prompt",
@@ -324,4 +335,13 @@ export function reviewDraft(
     suggestions: [...new Set(suggestions)],
     checkedAt: new Date().toISOString()
   };
+}
+
+export function hasReviewContent(draft: ReviewDraft, includeImages: boolean): boolean {
+  if (includeImages && (draft.imageMaterials?.length || draft.videoMaterials?.length)) return true;
+  // Count actual material, not node IDs, generated labels or template punctuation.
+  return [draft.prompt, draft.nodeInfo?.text, ...(draft.textMaterials || [])].some(value => {
+    const text = String(value || "").replace(/\{\{\s*image\s*\d+\s*\}\}/gi, "");
+    return (text.match(/[\p{L}\p{N}]/gu)?.length ?? 0) > 1;
+  });
 }

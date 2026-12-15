@@ -42,3 +42,9 @@ button.action { flex: 1; min-height: 40px; }
 .memory-evidence small { display: block; color: var(--acu-muted); margin-top: 4px; }
 .memory-evidence blockquote { color: var(--acu-secondary); margin: 8px 0; padding-left: 10px; border-left: 2px solid var(--acu-line); white-space: pre-wrap; }
 .memory-evidence p { color: var(--acu-muted); margin: 8px 0 0; }
+.feedback { margin-top: 16px; border-top: 1px solid var(--acu-line); padding-top: 16px; }
+.feedback label { font-weight: 600; }
+.feedback textarea { display: block; width: 100%; margin-top: 8px; padding: 10px; font-size: 13px; font-weight: 400; }
+.feedback-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.feedback [role=status] { margin-top: 8px; color: var(--acu-secondary); overflow-wrap: anywhere; font-size: 12px; }
+.body { overflow-wrap: anywhere; }

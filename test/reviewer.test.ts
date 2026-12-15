@@ -1,12 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  hasReviewContent,
   inferNodeTypeFromId,
   inferPromptFromNodeText,
   normalizeSettings,
   reviewDraft
 } from "../utils/reviewer";
 import { MAX_LLM_PROMPT_LENGTH } from "../utils/limits";
+
+test("skip placeholders without evidence, but preserve short goals with actual material", () => {
+  for (const prompt of ["", "?", "1", "图", "{{Image 1}}", "…"]) {
+    assert.equal(hasReviewContent({ prompt, upstreamSummary: "[引用图片 Image 1]" }, true), false);
+    assert.equal(hasReviewContent({ prompt, textMaterials: ["实际参考文字"] }, false), true);
+    const draft = { prompt, imageMaterials: [{ url: "fixture" }] };
+    assert.equal(hasReviewContent(draft, true), true);
+    assert.equal(hasReviewContent(draft, false), false);
+  }
+  assert.equal(hasReviewContent({ prompt: "调暗" }, false), true);
+});
 
 test("infers the node type from TapNow's real node id", () => {
   assert.equal(

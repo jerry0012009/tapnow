@@ -24,7 +24,7 @@ export const LLM_REQUEST_TIMEOUT_MS = 300_000;
 export function dataUrlByteLength(dataUrl: string): number {
   const comma = dataUrl.indexOf(",");
   const payload = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-  return Math.floor((payload.replace(/\s/g, "").length * 3) / 4);
+  return Math.floor((payload.replace(/[\s=]/g, "").length * 3) / 4);
 }
 
 export function selectPreparedImageUrls(
@@ -47,7 +47,6 @@ export function selectPreparedImages<
   for (const [index, image] of images
     .slice(0, MAX_REVIEW_IMAGE_MATERIALS)
     .entries()) {
-    if (image.role === "focused-node-output") continue;
     const dataUrl = image.dataUrl;
     if (!dataUrl || !/^data:image\//i.test(dataUrl)) continue;
     if (usedChars + dataUrl.length > MAX_IMAGE_DATA_URL_CHARS) continue;
@@ -62,8 +61,6 @@ export function preparedImageStats(
   images: Array<{ dataUrl?: string; role?: string }> = []
 ) {
   const prepared = images
-    .slice(0, MAX_REVIEW_IMAGE_MATERIALS)
-    .filter((image) => image.role !== "focused-node-output")
     .map((image) => image.dataUrl)
     .filter(
       (dataUrl): dataUrl is string =>
