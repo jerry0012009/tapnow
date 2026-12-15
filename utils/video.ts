@@ -62,6 +62,9 @@ export async function prepareVideoMaterials(draft: ReviewDraft, runtime: NativeV
       if (!current.frames.length) throw new Error("未取得视频画面，不能进行视觉评价");
     } catch (error) {
       current.error = error instanceof Error ? error.message : String(error);
+      // Without a goal the selected video is required. Do not analyze
+      // reference audio after its frames proved unavailable.
+      if (video.role === "focused-video-output-unbound" && !draft.prompt?.trim()) break;
     }
   }
   return { ...draft, videoMaterials: videos };

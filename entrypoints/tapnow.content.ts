@@ -925,8 +925,13 @@ export default defineContentScript({
           }
           outputSources.push({ ...candidate, url });
         };
-        for (const media of apiFocusInfo?.media || []) {
-          addOutputSource(media);
+        // data.options can contain other takes and posters. Only data.src
+        // identifies the selected video, even if sampling that URL fails.
+        const activeSource = apiFocusInfo?.data.src;
+        if (typeof activeSource === "string" && isVideoMaterial(activeSource, nodeType)) {
+          addOutputSource({ url: activeSource });
+        } else {
+          for (const media of apiFocusInfo?.media || []) addOutputSource(media);
         }
         if (nodeElement) {
           for (const image of [...nodeElement.querySelectorAll("img")]) {
@@ -1002,11 +1007,7 @@ export default defineContentScript({
 
         // The native sampler reads at most three videos. Reserve the first slot
         // for the active result even when several upstream videos are connected.
-        const activeSource = apiFocusInfo?.data.src;
-        const activeVideo = typeof activeSource === "string" && isVideoMaterial(activeSource, nodeType)
-          ? sourceImageUrl(activeSource) : null;
-        for (const source of outputSources.filter(item => isVideoMaterial(item.url, nodeType))
-          .sort((a, b) => Number(b.url === activeVideo) - Number(a.url === activeVideo))) {
+        for (const source of outputSources.filter(item => isVideoMaterial(item.url, nodeType))) {
           addImageMaterial({ ...source, sourceNodeId: nodeId, sourceNodeType: nodeType, role: "focused-node-output" });
         }
         const referenceMaterialIds: Array<string | null> = [];

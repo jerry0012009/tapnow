@@ -108,6 +108,60 @@ async function exercise({ video, prompt, upstreamText, enabled = true, team = tr
   }
 }
 
+async function checkVideoSelection({ video, prompt, team, failed, candidates, references, expected }) {
+  const sampled = [];
+  const result = await runReview({ extensionDir, video, prompt, upstreamText: upstream,
+    nodeType: video ? "video" : "image", nodeId: video ? "video-target" : "image-target",
+    image: video ? undefined : bytes(image), referenceVideoCount: references,
+    additionalOutputs: candidates ? [bytes(image)] : [], timeout: 45_000,
+    beforeReview: ({ worker }) => worker.evaluate(({ frame, failed }) => {
+      self.sampled = [];
+      chrome.runtime.sendNativeMessage = async (host, message) => {
+        const path = new URL(message.url).pathname;
+        self.sampled.push([host, path, Boolean(message.audio)]);
+        if (failed && path === "/current.mp4") return { ok: false, error: "no frames" };
+        return { ok: true, audio: { status: "no_audio", analyzed: false }, content: [
+          { type: "text", text: "### Frame at 00:00:02" }, { type: "image", mimeType: "image/jpeg", data: frame.split(",")[1] }
+        ] };
+      };
+    }, { frame, failed }),
+    request: async (method, path) => {
+      if (method === "GET") return { status: 200, body: team ? capability : { version: 1, team: null, canWrite: false } };
+      if (path.endsWith("creative-assist")) return { status: 200, body: { status: "no_match" } };
+      assert.equal(path, "/v1/responses");
+      return { status: 200, body: { output_text: JSON.stringify({ decision: "allow", summary: "完成", issues: [], suggestions: [] }) } };
+    },
+    afterReview: async ({ worker }) => sampled.push(...await worker.evaluate(() => self.sampled))
+  });
+  assert.deepEqual(sampled, expected.map(path => ["com.acucompute.video", path, true]));
+  const posts = result.requests.filter(call => call.method === "POST");
+  console.log({ video, prompt: Boolean(prompt), team, failed, candidates, references, sampled, posts: posts.length });
+  if (failed || (!team && !video)) assert.doesNotMatch(result.summary, /直接审阅当前结果|对照提示词审阅当前结果/);
+  if (!prompt && (failed || (!team && !video))) {
+    assert.equal(posts.length, 0);
+    assert.match(result.summary, /未发起审阅[\s\S]*当前结果未发送/);
+    return;
+  }
+  assert.equal(posts.length, prompt ? 2 : 1);
+  const final = posts.at(-1).body;
+  const task = JSON.parse(final.input[0].content[0].text);
+  assert.equal(task.prompt, prompt);
+  assert.equal(final.model, team ? capability.model : "gpt-6.1-sol");
+  assert.equal(final.metadata?.acu_tapnow_learn, prompt && team ? "prompt_v1" : undefined);
+  const current = task.video_materials.filter(item => item.role === "focused-video-output-unbound");
+  assert.equal(current.length, Number(video));
+  if (failed) {
+    assert.deepEqual(current[0].sent_frames, []);
+    assert.doesNotMatch(final.instructions, /本次优先审阅已生成的当前结果/);
+    assert.ok(result.suggestions.some(value => value.includes("no frames")));
+  } else if (video) {
+    assert.deepEqual(current[0].sent_frames, ["video-1 @ 00:00:02"]);
+    assert.match(result.summary, /直接审阅当前结果/);
+  } else {
+    assert.deepEqual(task.image_materials.map(item => item.role), team ? ["focused-node-output"] : []);
+  }
+}
+
 for (const video of [false, true]) {
   await exercise({ video, prompt: "", upstreamText: upstream });
   await exercise({ video, prompt: "" });
@@ -121,6 +175,15 @@ for (const video of [false, true]) {
 if (!baseline) {
   await exercise({ video: true, prompt: "", failVideo: true });
   await exercise({ video: true, prompt: "", referenceVideoCount: 3 });
+  const selected = { video: true, prompt: "", team: true, failed: true, candidates: true, references: 0, expected: ["/current.mp4"] };
+  await checkVideoSelection(selected);
+  await checkVideoSelection({ ...selected, candidates: false, references: 1 });
+  await checkVideoSelection({ ...selected, prompt: goal, references: 1, expected: ["/current.mp4", "/reference-1.mp4"] });
+  await checkVideoSelection({ ...selected, failed: false, references: 3, expected: ["/current.mp4", "/reference-1.mp4", "/reference-2.mp4"] });
+  const mixed = { video: false, prompt: "", team: false, references: 1, expected: [] };
+  await checkVideoSelection(mixed);
+  await checkVideoSelection({ ...mixed, prompt: goal, expected: ["/reference-1.mp4"] });
+  await checkVideoSelection({ ...mixed, team: true, expected: ["/reference-1.mp4"] });
 
   // Managed profiles must also keep the current editor authoritative. Intercept
   // the actual native boundary without launching a host or using a saved grant.

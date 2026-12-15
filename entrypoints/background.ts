@@ -136,20 +136,22 @@ export default defineBackground(() => {
         draft = { ...draft, outputOverflow: false,
           imageMaterials: draft.imageMaterials?.filter(image => image.role !== "focused-node-output") };
       }
+      const missingOutput = () => ({ ok: false, skipped: true,
+        error: `${accessNotice}当前结果未发送或未取得采样画面，无法仅凭参考素材审阅。` });
       const usableMedia = draft.videoMaterials?.length || draft.imageMaterials?.some(image => image.dataUrl);
       if (!hasReviewContent(draft, settings.llmIncludeImages && Boolean(usableMedia))) {
         const outputExcluded = message.draft.imageMaterials?.some((image: { role: string }) => image.role === "focused-node-output");
         return { ok: false, skipped: true, error: `${accessNotice}${outputExcluded ? "已有结果未发送。" : ""}没有足够的可审内容，未调用模型。请补充创作目标或提供可发送的素材。` };
       }
       if (draft.videoMaterials?.length && settings.llmIncludeImages) {
+        // Do not start native video or audio work for references alone.
+        if (outputOnly && !hasFocusedOutput(draft)) return missingOutput();
         draft = await prepareVideoMaterials(draft, transport?.video ?? browser.runtime, {
           baseUrl: settings.llmBaseUrl, apiKey, model: "gemini-3.5-flash-lite"
         });
       }
       const outputSent = sentOutputIds(draft, settings.llmIncludeImages).length > 0;
-      if (outputOnly && !outputSent) {
-        return { ok: false, skipped: true, error: `${accessNotice}当前结果未发送或未取得采样画面，无法仅凭参考素材审阅。` };
-      }
+      if (outputOnly && !outputSent) return missingOutput();
       let memoryBase = "";
       try { memoryBase = normalizeAcuEndpoint(settings.llmBaseUrl); } catch { /* Non-ACU providers do not have ACU memory. */ }
       const reviewId = team ? crypto.randomUUID() : undefined;

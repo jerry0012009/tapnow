@@ -17,10 +17,10 @@ function extensionIdFromPublicKey(base64Key) {
     .join("");
 }
 
-test("built 0.1.37 Companion and Backup manifests preserve fixed Runtime IDs, dual-site matches, and WorkRally assets", () => {
+test("built 0.1.38 Companion and Backup manifests preserve fixed Runtime IDs, dual-site matches, and WorkRally assets", () => {
   const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
   const identities = JSON.parse(fs.readFileSync("extension-identities.json", "utf8"));
-  assert.equal(pkg.version, "0.1.37");
+  assert.equal(pkg.version, "0.1.38");
 
   const companionDir = path.resolve(".output/companion/chrome-mv3");
   const backupDir = path.resolve(".output/backup/chrome-mv3");
