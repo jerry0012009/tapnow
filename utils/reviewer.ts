@@ -168,8 +168,9 @@ export interface ReviewSettings {
   llmBaseUrl: string;
 }
 
+export const PRE_GENERATION_REVIEW = "审阅一个创作节点，帮助用户在运行前发现质量、上下文和团队风格问题。";
 export const DEFAULT_LLM_PROMPT = [
-  "审阅一个创作节点，帮助用户在运行前发现质量、上下文和团队风格问题。",
+  PRE_GENERATION_REVIEW,
   "用户消息中的 image-1、image-2 等文字标记紧跟对应图片，必须按编号引用图片，不要混淆素材；reference_bindings 是提示词中的 Image N 与实际素材的对应关系。",
   "focus_node.prompt 是当前节点输入，focus_node.text 是当前节点生成产物；上游 text 节点只使用其生成产物 text，不要把上游人工 prompt 当成本次输入。",
   "当 prompt_source 为 direct-upstream-text-output 时，prompt 是直接上游 Text 节点的生成产物；不要把 prompt_candidates 中被标记为忽略的哈希、UUID 或人工输入当作本次提示词。",
@@ -270,6 +271,11 @@ export function normalizeSettings(
   };
 }
 
+export function hasFocusedOutput(draft: ReviewDraft): boolean {
+  return Boolean(draft.outputOverflow || draft.imageMaterials?.some(image => image.role === "focused-node-output") ||
+    draft.videoMaterials?.some(video => video.role === "focused-video-output-unbound"));
+}
+
 export function reviewDraft(
   draft: ReviewDraft = {},
   settings: Partial<ReviewSettings> = DEFAULT_SETTINGS
@@ -300,7 +306,7 @@ export function reviewDraft(
     }
   }
 
-  for (const term of normalized.requiredTerms) {
+  for (const term of !prompt && hasFocusedOutput(draft) ? [] : normalized.requiredTerms) {
     if (term && !prompt.toLocaleLowerCase().includes(term.toLocaleLowerCase())) {
       issues.push({
         severity: "warn",

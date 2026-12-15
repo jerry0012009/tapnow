@@ -1,4 +1,5 @@
 import type { ReviewDraft } from "./reviewer";
+import { selectPreparedImages } from "./limits";
 
 export function isVideoMaterial(url: string, nodeType?: string | null): boolean {
   try {
@@ -11,6 +12,13 @@ export function isVideoMaterial(url: string, nodeType?: string | null): boolean 
 
 export function videoDraftIdentity(draft: ReviewDraft): string {
   return JSON.stringify((draft.videoMaterials || []).map(v => [v.url, v.sourceNodeId, v.role]));
+}
+
+// Current frames follow all stills in the outgoing request. Before sampling,
+// probe with just the JPEG URL header and one base64 quartet, never sent.
+export function videoFrameFits(draft: ReviewDraft, frames: { dataUrl: string }[] = [{ dataUrl: "data:image/jpeg;base64,/9j/" }]) {
+  const stills = draft.imageMaterials || [];
+  return selectPreparedImages([...stills, ...frames]).some(({ index }) => index >= stills.length);
 }
 
 interface NativeVideoAPI {
@@ -60,8 +68,12 @@ export async function prepareVideoMaterials(draft: ReviewDraft, runtime: NativeV
       }
       current.observations = observations.join("\n").slice(0, 16_000);
       if (!current.frames.length) throw new Error("未取得视频画面，不能进行视觉评价");
+      if (video.role === "focused-video-output-unbound" && !draft.prompt?.trim() && !videoFrameFits(draft, current.frames)) break;
     } catch (error) {
       current.error = error instanceof Error ? error.message : String(error);
+      // Without a goal the selected video is required. Do not analyze
+      // reference audio after its frames proved unavailable.
+      if (video.role === "focused-video-output-unbound" && !draft.prompt?.trim()) break;
     }
   }
   return { ...draft, videoMaterials: videos };

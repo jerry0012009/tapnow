@@ -19,6 +19,7 @@ import {
 } from "../utils/tapnow-dom";
 import {
   DEFAULT_SETTINGS,
+  hasFocusedOutput,
   reviewDraft,
   inferPromptFromNodeText,
   inferNodeTypeFromId,
@@ -75,6 +76,7 @@ interface LlmResponse {
   diagnostics?: LlmRequestDiagnostics;
   result?: {
     teamReview?: boolean;
+    outputSent?: boolean;
     decision: "allow" | "warn" | "block";
     summary: string;
     issues: LocalReview["issues"];
@@ -181,7 +183,7 @@ export default defineContentScript({
             <button class="close" type="button" aria-label="关闭" title="关闭"></button>
           </header>
           <div class="body"></div>
-          <div class="learn-notice">有写入权限的 GYZ 成员提交审阅后，系统会自动评估当前提示词，供团队复用。</div>
+          <div class="learn-notice">有写入权限的 GYZ 成员提交审阅后，系统会自动评估当前提示词，供团队复用。无提示词时跳过评估。</div>
           <footer class="footer">
             <button class="action close-action" type="button">关闭</button>
             <button class="action primary detect" type="button">检测</button>
@@ -830,16 +832,6 @@ export default defineContentScript({
           }
         }
 
-        const prompt = (
-          currentPrompt ||
-          textMaterials[0] ||
-          ""
-        ).slice(0, MAX_REVIEW_PROMPT_CHARS);
-        const promptSource = currentPrompt
-          ? selectedPromptCandidate?.source || null
-          : textMaterials[0]
-            ? "direct-upstream-text-output"
-            : null;
         const referenceSources: Array<{
           info: ReviewNodeInfo | null;
           url: string;
@@ -933,8 +925,13 @@ export default defineContentScript({
           }
           outputSources.push({ ...candidate, url });
         };
-        for (const media of apiFocusInfo?.media || []) {
-          addOutputSource(media);
+        // data.options can contain other takes and posters. Only data.src
+        // identifies the selected video, even if sampling that URL fails.
+        const activeSource = apiFocusInfo?.data.src;
+        if (typeof activeSource === "string" && isVideoMaterial(activeSource, nodeType)) {
+          addOutputSource({ url: activeSource });
+        } else {
+          for (const media of apiFocusInfo?.media || []) addOutputSource(media);
         }
         if (nodeElement) {
           for (const image of [...nodeElement.querySelectorAll("img")]) {
@@ -1008,6 +1005,11 @@ export default defineContentScript({
           return material;
         };
 
+        // The native sampler reads at most three videos. Reserve the first slot
+        // for the active result even when several upstream videos are connected.
+        for (const source of outputSources.filter(item => isVideoMaterial(item.url, nodeType))) {
+          addImageMaterial({ ...source, sourceNodeId: nodeId, sourceNodeType: nodeType, role: "focused-node-output" });
+        }
         const referenceMaterialIds: Array<string | null> = [];
         for (const source of referenceSources) {
           const material = addImageMaterial({
@@ -1023,6 +1025,7 @@ export default defineContentScript({
           referenceMaterialIds.push(material?.materialId || null);
         }
         for (const source of outputSources) {
+          if (isVideoMaterial(source.url, nodeType)) continue;
           addImageMaterial({
             ...source,
             sourceNodeId: nodeId,
@@ -1045,6 +1048,12 @@ export default defineContentScript({
             }
           }
         }
+        // A connected text result is context, never the selected output's generation goal.
+        const output = hasFocusedOutput({ imageMaterials, videoMaterials, outputOverflow });
+        const fallback = output ? "" : textMaterials[0];
+        const prompt = (currentPrompt || fallback || "").slice(0, MAX_REVIEW_PROMPT_CHARS);
+        const promptSource = currentPrompt ? selectedPromptCandidate?.source || null
+          : fallback ? "direct-upstream-text-output" : null;
         const referenceBindings = buildReferenceBindings(
           prompt,
           referenceSources.map((source) => source.info),
@@ -1198,8 +1207,10 @@ export default defineContentScript({
           .map(item => `<div class="suggestion">${escapeHtml(item)}</div>`).join("");
         const previous = !llm && previousReview?.identity === draftIdentity(draft) ? previousReview.result : null;
         const advice = llm || previous;
+        const outputMode = llm ? llm.outputSent : !llmError && state.settings.llmIncludeImages && hasFocusedOutput(draft);
+        const mode = outputMode ? (draft.prompt ? "对照提示词审阅当前结果" : "直接审阅当前结果") : "";
         const llmHtml = llm
-          ? `<div class="llm"><div class="label">${llm.teamReview ? "GYZ 团队审阅" : "LLM 审阅"} · ${escapeHtml(llm.model)}${llm.teamReview ? " · high" : ""}</div><div class="context">${escapeHtml(llm.summary)}</div></div>`
+          ? `<div class="llm"><div class="label">${llm.teamReview ? "GYZ 团队审阅" : "LLM 审阅"}${mode ? ` · ${mode}` : ""} · ${escapeHtml(llm.model)}${llm.teamReview ? " · high" : ""}</div><div class="context">${escapeHtml(llm.summary)}</div></div>`
           : llmError
             ? `<div class="llm"><div class="label">LLM 审阅</div><div class="issue"><strong>${llmCalled ? "调用失败" : "未发起审阅"}</strong><span>${escapeHtml(llmError)}</span></div></div>`
             : "";
@@ -1378,7 +1389,7 @@ export default defineContentScript({
           ${local.issues.length ? `<div class="label">本地规则</div>${renderIssues(local.issues)}${renderSuggestions(local.suggestions)}` : ""}
           <div class="meta">画布：${escapeHtml(draft.canvasId || "未识别")}<br>节点：${escapeHtml(draft.nodeId || "未识别")}<br>来源：${escapeHtml(draft.source || "页面")}</div>
           <div class="label">当前输入</div>
-          <div class="prompt">${escapeHtml(draft.prompt || "未检测到当前节点文字输入")}</div>
+          <div class="prompt">${escapeHtml(draft.prompt || (mode ? "没有当前提示词，直接审阅当前结果。" : "未检测到当前节点文字输入"))}</div>
           <div class="label">节点上下文</div>
           <div class="context">${escapeHtml(draft.upstreamSummary || "未检测到可见上下文")}</div>
           <div class="label">素材</div>

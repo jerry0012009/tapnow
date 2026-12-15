@@ -2,13 +2,13 @@ import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import { loadCompanionSettings } from "../utils/companion-settings";
 import { runtimeTransport } from "../utils/runtime-native";
-import { checkReviewImages, LlmRequestError, reviewWithLlm, TAPNOW_PREFIX } from "../utils/llm";
+import { checkReviewImages, LlmRequestError, reviewWithLlm, sentOutputIds, TAPNOW_PREFIX } from "../utils/llm";
 import { accountBinding, feedbackLimit, learnablePrompt, observeImages, submitFeedback, videoTeam, type ReviewTicket } from "../utils/visual-review";
-import { ASTRA, hasReviewContent, type ReviewDraft } from "../utils/reviewer";
+import { ASTRA, hasFocusedOutput, hasReviewContent, type ReviewDraft } from "../utils/reviewer";
 import { prepareOriginal } from "../utils/review-image";
 import { messageListener } from "../utils/messages";
 import { TAPNOW_INTERNATIONAL_ORIGIN, tapnowOrigin } from "../utils/tapnow-site";
-import { prepareVideoMaterials } from "../utils/video";
+import { prepareVideoMaterials, videoFrameFits } from "../utils/video";
 import { normalizeAcuEndpoint } from "../utils/acu-endpoint";
 import { parseCreativeMemory } from "../utils/creative-memory";
 import { remainingTeamReviewMs } from "../utils/limits";
@@ -117,6 +117,14 @@ export default defineBackground(() => {
     let draft: ReviewDraft = message.draft;
     try {
       let accessNotice = "";
+      const hasOutput = hasFocusedOutput(draft);
+      const outputOnly = hasOutput && !draft.prompt?.trim();
+      if (outputOnly && !settings.llmIncludeImages) {
+        return { ok: false, skipped: true, error: "图片与视频发送已关闭，无法审阅当前结果。可开启发送或填写当前节点提示词。" };
+      }
+      const needsVideoFrame = outputOnly && draft.videoMaterials?.[0]?.role === "focused-video-output-unbound";
+      const frameBudgetError = { ok: false, skipped: true, error: "图片数量或大小已占满发送预算，当前视频帧无法发送。请减少参考图或缩小图片后重试。" };
+      if (needsVideoFrame && !videoFrameFits(draft)) return frameBudgetError;
       const hasMedia = settings.llmIncludeImages && Boolean(draft.imageMaterials?.length || draft.videoMaterials?.length);
       const team = sender.tab?.id && tapnowOrigin(sender.url) && draft.nodeId && (hasMedia || hasReviewContent(draft, false))
         ? await videoTeam(settings, apiKey, reason => {
@@ -131,26 +139,35 @@ export default defineBackground(() => {
         draft = { ...draft, outputOverflow: false,
           imageMaterials: draft.imageMaterials?.filter(image => image.role !== "focused-node-output") };
       }
+      const missingOutput = () => ({ ok: false, skipped: true,
+        error: `${accessNotice}当前结果未发送或未取得采样画面，无法仅凭参考素材审阅。` });
       const usableMedia = draft.videoMaterials?.length || draft.imageMaterials?.some(image => image.dataUrl);
       if (!hasReviewContent(draft, settings.llmIncludeImages && Boolean(usableMedia))) {
         const outputExcluded = message.draft.imageMaterials?.some((image: { role: string }) => image.role === "focused-node-output");
         return { ok: false, skipped: true, error: `${accessNotice}${outputExcluded ? "已有结果未发送。" : ""}没有足够的可审内容，未调用模型。请补充创作目标或提供可发送的素材。` };
       }
       if (draft.videoMaterials?.length && settings.llmIncludeImages) {
+        // Do not start native video or audio work for references alone.
+        if (outputOnly && !hasFocusedOutput(draft)) return missingOutput();
         draft = await prepareVideoMaterials(draft, transport?.video ?? browser.runtime, {
           baseUrl: settings.llmBaseUrl, apiKey, model: "gemini-3.5-flash-lite"
         });
       }
+      const outputSent = sentOutputIds(draft, settings.llmIncludeImages).length > 0;
+      if (needsVideoFrame && !outputSent && draft.videoMaterials?.[0]?.frames?.length) return frameBudgetError;
+      if (outputOnly && !outputSent) return missingOutput();
       let memoryBase = "";
       try { memoryBase = normalizeAcuEndpoint(settings.llmBaseUrl); } catch { /* Non-ACU providers do not have ACU memory. */ }
       const reviewId = team ? crypto.randomUUID() : undefined;
       if (team) {
-        if (!staticImages) stage = "正在检索 GYZ 团队经验";
+        if (outputOnly) stage = "正在直接审阅当前结果";
+        else if (!staticImages) stage = "正在检索 GYZ 团队经验";
         // A live MV3 extension message resets the idle timer while the server is busy.
         reportProgress();
         progressTimer = setInterval(reportProgress, 20_000);
       }
-      if (memoryBase) {
+      // Recall requires a non-empty prompt. Never manufacture one from the model's observations.
+      if (memoryBase && draft.prompt?.trim()) {
         try {
           if (reviewId && staticImages) {
             draft.visualFacts = await observeImages(draft, settings, apiKey, reviewId, fetchImpl);
@@ -213,7 +230,7 @@ export default defineBackground(() => {
       if (draft.videoMaterials?.length) result.suggestions.push(settings.llmIncludeImages
         ? "视频视觉评价仅依据已发送的采样画面；声音评价以各视频返回的音频证据为准，不包含精确口型或音画同步检测。"
         : "视频画面发送已关闭，本次没有进行视频视觉评价。");
-      return { ok: true, result: { ...result, teamReview: Boolean(team) }, ticket, feedbackNotice, creativeMemory: draft.creativeMemory, videoEvidence: (draft.videoMaterials || []).map(({ frames, observations, ...video }) => ({
+      return { ok: true, result: { ...result, teamReview: Boolean(team), outputSent }, ticket, feedbackNotice, creativeMemory: draft.creativeMemory, videoEvidence: (draft.videoMaterials || []).map(({ frames, observations, ...video }) => ({
         ...video, frameCount: frames?.length || 0,
         sampledTimestamps: (frames || []).map(frame => frame.timestamp)
       })) };
