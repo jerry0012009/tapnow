@@ -10,6 +10,7 @@ import { TAPNOW_INTERNATIONAL_ORIGIN, tapnowOrigin } from "../utils/tapnow-site"
 import { prepareVideoMaterials } from "../utils/video";
 import { normalizeAcuEndpoint } from "../utils/acu-endpoint";
 import { parseCreativeMemory } from "../utils/creative-memory";
+import { remainingTeamReviewMs } from "../utils/limits";
 
 export default defineBackground(() => {
   browser.runtime.onInstalled?.addListener(details => {
@@ -87,6 +88,15 @@ export default defineBackground(() => {
       return { ok: false, error: "LLM 审阅未启用。" };
     }
 
+    const startedAt = Date.now();
+    let progressTimer: ReturnType<typeof setInterval> | undefined;
+    let stage = "正在查看原图";
+    const reportProgress = () => {
+      if (sender.tab?.id == null) return;
+      void browser.tabs.sendMessage(sender.tab.id, {
+        type: "tapnow:review-progress", clientRequestId: message.clientRequestId, stage
+      }, { frameId: sender.frameId }).catch(() => undefined);
+    };
     let draft: ReviewDraft = message.draft;
     try {
       let accessNotice = "";
@@ -114,13 +124,22 @@ export default defineBackground(() => {
       let memoryBase = "";
       try { memoryBase = normalizeAcuEndpoint(settings.llmBaseUrl); } catch { /* Non-ACU providers do not have ACU memory. */ }
       const reviewId = team ? crypto.randomUUID() : undefined;
+      if (team) {
+        // A live MV3 extension message resets the idle timer while the server is busy.
+        reportProgress();
+        progressTimer = setInterval(reportProgress, 20_000);
+      }
       if (memoryBase) {
         try {
-          if (reviewId) draft.visualFacts = await observeImages(draft, settings, apiKey, reviewId);
+          if (reviewId) {
+            draft.visualFacts = await observeImages(draft, settings, apiKey, reviewId);
+            stage = "正在检索 GYZ 团队经验";
+            reportProgress();
+          }
           const response = await fetch(`${memoryBase.replace(/\/$/, "")}/private-acu/creative-assist`, {
             method: "POST", redirect: "error", credentials: "omit",
             headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-            signal: AbortSignal.timeout(48_000),
+            signal: AbortSignal.timeout(team ? 190_000 : 48_000),
             body: JSON.stringify({ mode: "review", prompt: String(draft.prompt || ""),
               context: (team ? TAPNOW_PREFIX : "") + JSON.stringify({ canvasId: draft.canvasId, nodeId: draft.nodeId,
                 model_visual_observations_not_user_preferences: draft.visualFacts,
@@ -132,6 +151,11 @@ export default defineBackground(() => {
         } catch {
           draft = { ...draft, creativeMemory: { status: "unavailable", supplement: "", references: [] } };
         }
+      }
+      if (team) {
+        stage = draft.creativeMemory?.status === "unavailable"
+          ? "团队经验暂不可用，正在仅依据节点素材审阅" : "正在生成审阅建议";
+        reportProgress();
       }
       const binding = reviewId && team?.canWrite ? await accountBinding(reviewId, settings, apiKey) : "";
       let ticket: ReviewTicket | undefined;
@@ -145,6 +169,7 @@ export default defineBackground(() => {
         baseUrl: team ? memoryBase : settings.llmBaseUrl
       }, {
         clientRequestId: String(message.clientRequestId || ""), reviewId,
+        timeoutMs: team ? remainingTeamReviewMs(startedAt) : undefined,
         onReviewed(assistant, headers) {
           if (!team?.canWrite || !reviewId) return;
           const requestId = headers.get("X-ACU-TapNow-Review");
@@ -177,6 +202,8 @@ export default defineBackground(() => {
         diagnostics:
           error instanceof LlmRequestError ? error.diagnostics : undefined
       };
+    } finally {
+      if (progressTimer !== undefined) clearInterval(progressTimer);
     }
   }));
 });

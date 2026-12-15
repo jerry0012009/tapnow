@@ -147,6 +147,49 @@ async function checkVisualReview() {
     return { status: 200, headers: reviewed, body: { output_text: body.text ? assistant : facts } };
   }
   const options = { image: red, referenceImage: blue, prompt, request, timeout: 40_000 };
+  // Only shorten the recall deadline in this isolated worker. Observe the actual
+  // production values and progress timer lifecycle without minutes of wall time.
+  for (const team of [true, false]) {
+    const recallTimeout = await runReview({ ...options,
+      beforeReview: ({ worker }) => worker.evaluate(() => {
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        const interval = self.setInterval.bind(self);
+        const clear = self.clearInterval.bind(self);
+        const active = new Set();
+        self.recallProbe = { deadlines: [], started: 0, cleared: 0 };
+        AbortSignal.timeout = ms => {
+          if (ms !== 190_000 && ms !== 48_000) return timeout(ms);
+          self.recallProbe.deadlines.push(ms);
+          return timeout(100);
+        };
+        self.setInterval = (fn, ms, ...args) => {
+          const id = interval(fn, ms, ...args);
+          if (ms === 20_000) { active.add(id); self.recallProbe.started++; }
+          return id;
+        };
+        self.clearInterval = id => {
+          if (active.delete(id)) self.recallProbe.cleared++;
+          clear(id);
+        };
+      }),
+      request: async (method, path, body) => {
+        if (!team && method === "GET") return { status: 200, body: { version: 1, team: null, canWrite: false } };
+        if (path.endsWith("/creative-assist")) await new Promise(resolve => setTimeout(resolve, 350));
+        return request(method, path, body);
+      },
+      afterReview: async ({ page, worker }) => {
+        assert.deepEqual(await worker.evaluate(() => self.recallProbe), {
+          deadlines: [team ? 190_000 : 48_000], started: Number(team), cleared: Number(team)
+        });
+        assert.match(await page.locator(".body").innerText(), team ? /本次未使用 GYZ 团队经验/ : /经验召回暂不可用/);
+        assert.equal(await page.locator(".memory-evidence").count(), 0);
+      }
+    });
+    assert.equal(recallTimeout.requests.length, team ? 4 : 3);
+    assert.equal(recallTimeout.requests.at(-1).body.model, team ? capability.model : "gpt-6.1-sol");
+    assert.ok(!JSON.stringify(recallTimeout.requests.at(-1).body).includes(quote));
+    assert.match(recallTimeout.summary, /主体偏红/);
+  }
   const empty = await runReview({ prompt: "?", request, timeout: 40_000 });
   assert.equal(empty.requests.length, 0);
   assert.match(empty.summary, /没有足够的可审内容/);
