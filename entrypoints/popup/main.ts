@@ -20,16 +20,16 @@ const fullSettings = new URLSearchParams(location.search).get("view") === "setti
 const embedded = window !== window.top;
 document.documentElement.classList.add(embedded ? "embedded-popup" : fullSettings ? "settings-page" : "companion-popup");
 app.innerHTML = `
-  <header class="popup-header"><div class="acu-brand"><span class="acu-mark" aria-hidden="true">A</span><div><span class="acu-wordmark">ACU <span class="acu-edition">TapNow · 副驾驶</span></span></div></div><span class="acu-version">v${browser.runtime.getManifest().version}</span><a id="open-settings" class="acu-icon-button" href="${browser.runtime.getURL("/popup.html")}?view=settings#api" target="_blank" rel="noopener" title="打开完整设置页" aria-label="打开完整设置页"><i data-lucide="maximize-2" aria-hidden="true"></i></a></header>
-  <nav class="settings-tabs" role="tablist" aria-label="副驾驶设置"><button id="tab-general" role="tab" aria-selected="true" aria-controls="settings-general" type="button">常用设置</button><button id="tab-api" role="tab" aria-selected="false" aria-controls="settings-api" tabindex="-1" type="button">API 配置</button></nav>
+  <header class="popup-header"><div class="acu-brand"><span class="acu-mark" aria-hidden="true">A</span><div><span class="acu-wordmark">ACU <span class="acu-edition">TapNow · 节点审阅</span></span></div></div><span class="acu-version">v${browser.runtime.getManifest().version}</span><a id="open-settings" class="acu-icon-button" href="${browser.runtime.getURL("/popup.html")}?view=settings#api" target="_blank" rel="noopener" title="打开完整设置页" aria-label="打开完整设置页"><i data-lucide="maximize-2" aria-hidden="true"></i></a></header>
+  <nav class="settings-tabs" role="tablist" aria-label="节点审阅设置"><button id="tab-general" role="tab" aria-selected="true" aria-controls="settings-general" type="button">常用设置</button><button id="tab-api" role="tab" aria-selected="false" aria-controls="settings-api" tabindex="-1" type="button">API 配置</button></nav>
   <main class="popup-content">
   <div id="settings-general" role="tabpanel" aria-labelledby="tab-general">
-  <section id="sidepanel-section" class="popup-section" aria-label="副驾驶侧栏">
-    <div class="sidepanel-row"><div><strong>副驾驶侧栏</strong><small id="panelHint">TapNow 节点审阅 · WorkRally 画布原图备份 · 网页快照</small></div><button id="openPanel" type="button"><i data-lucide="panel-right" aria-hidden="true"></i>打开侧栏</button></div>
+  <section id="sidepanel-section" class="popup-section" aria-label="备份侧栏">
+    <div class="sidepanel-row"><div><strong>网页备份</strong><small id="panelHint">TapNow · WorkRally</small></div><button id="openPanel" type="button"><i data-lucide="panel-right" aria-hidden="true"></i>打开侧栏</button></div>
   </section>
   <section class="popup-section" aria-label="审阅设置">
     <h1 class="section-heading"><i data-lucide="sliders-horizontal" aria-hidden="true"></i>审阅设置</h1>
-    <label class="toggle-row" for="enabled"><span>启用副驾驶<small>画布内节点检测与双站侧栏入口</small></span><input id="enabled" type="checkbox"></label>
+    <label class="toggle-row" for="enabled"><span>启用画布工具<small>TapNow 节点审阅与双站网页备份</small></span><input id="enabled" type="checkbox"></label>
     <label class="toggle-row" for="llmEnabled"><span>模型审阅</span><input id="llmEnabled" type="checkbox"></label>
     <label class="toggle-row" for="llmIncludeImages"><span>图片与视频采样画面<small>检测时随节点内容发送</small></span><input id="llmIncludeImages" type="checkbox"></label>
   </section>
@@ -55,7 +55,7 @@ app.innerHTML = `
     <input id="llmBaseUrl" type="text" placeholder="https://api.acucompute.com/v1">
     <label class="field-label" for="apiKey">API Key</label>
     <input id="apiKey" type="password" placeholder="留空表示不修改已保存的 Key" autocomplete="off">
-    <p class="hint">Key 仅存于本机，不同步到 Chrome 账号。检测与侧栏问答共用当前 ACU Key，图片、视频与音频分析可能产生费用。</p>
+    <p class="hint">Key 仅存于本机，不同步到 Chrome 账号。节点审阅、图片、视频与音频分析可能产生费用。</p>
   </section>
   <section class="popup-section"><details id="advanced-settings"><summary>模型与高级设置</summary>
     <label class="field-label" for="llmPrompt">审阅提示词</label>

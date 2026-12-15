@@ -3,7 +3,8 @@
 .dock button { min-height: 34px; padding: 6px 9px; font-size: 12px; white-space: nowrap; border: 0; }
 .dock button[hidden], .dock[hidden] { display: none; }
 .dock .launcher { color: var(--acu-accent); background: var(--acu-accent-soft); }
-.dock .creative { color: var(--acu-text); background: var(--acu-raised); }
+.dock .backup-panel { color: var(--acu-text); background: var(--acu-raised); }
+.learn-notice { padding: 10px 20px; color: var(--acu-secondary); font-size: 12px; }
 .dock .grip, .dock .reset-position { background: transparent; color: var(--acu-muted); padding: 5px; }
 .dock svg { width: 16px; height: 16px; }
 .dock .grip { cursor: grab; touch-action: none; user-select: none; }
@@ -24,8 +25,10 @@
 .issue.block { border-left-color: var(--acu-danger); background: #302023; }
 .issue.allow { border-left-color: var(--acu-success); background: #1b2a26; }
 .issue strong { display: block; margin-bottom: 5px; font-weight: 600; }
-.suggestion { color: var(--acu-secondary); margin: 9px 0; font-size: 12px; line-height: 1.8; }
-.llm { border-top: 1px solid var(--acu-line); margin-top: 22px; padding-top: 4px; }
+.suggestion { color: var(--acu-text); margin: 12px 0; padding-left: 10px; border-left: 2px solid var(--acu-accent); font-size: 13px; line-height: 1.75; white-space: pre-wrap; }
+.llm .label { margin-top: 0; }
+.llm .context { color: var(--acu-text); max-height: none; font-size: 13px; }
+.feedback-anchor { margin-bottom: 16px; }
 .debug { margin-top: 22px; border-top: 1px solid var(--acu-line); padding-top: 14px; color: var(--acu-muted); font-size: 11px; }
 .debug summary { cursor: pointer; font-weight: 500; }
 .debug pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; margin: 10px 0 0; padding: 12px; background: var(--acu-surface); border: 1px solid var(--acu-line); border-radius: 6px; font: 11px/1.7 ui-monospace, monospace; color: var(--acu-secondary); }

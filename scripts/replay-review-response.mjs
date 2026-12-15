@@ -13,6 +13,9 @@ const envelope = JSON.parse(raw);
 const result = await runReview({ extensionDir, settings: { llmModel: "gpt-6.3-astra" },
   prompt: expected === "skip" || expected === "legacy-error" ? "?" : "检查当前构图与目标是否一致",
   request: async (method, path) => {
+    if (method === "GET" && path === "/v1/private-acu/tapnow-capabilities") {
+      return { status: 200, body: { version: 1, team: null, canWrite: false } };
+    }
     assert.equal(method, "POST");
     if (path === "/v1/private-acu/creative-assist") return { status: 200, body: { status: "no_match" } };
     assert.equal(path, "/v1/responses");

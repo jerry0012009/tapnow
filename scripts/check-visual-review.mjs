@@ -18,6 +18,7 @@ function mime(buffer) {
 // No live endpoint or credentials. An isolated evaluator can supply its own transport.
 export async function runReview({ extensionDir = path.join(root, ".output/companion/chrome-mv3"),
   canvasId: canvas = "00000000-0000-4000-8000-000000000139", nodeId = "image-target",
+  nodeType = "image",
   image, additionalOutputs = [], referenceImage, referenceImages = referenceImage ? [referenceImage] : [], prompt, feedback, account = "fixture", request, settings = {},
   beforeReview, beforeFeedback, afterReview, timeout = 690_000 }) {
   assert.match(canvas, /^[0-9a-f-]{36}$/i);
@@ -64,7 +65,7 @@ export async function runReview({ extensionDir = path.join(root, ".output/compan
           "access-control-allow-credentials": "true", "cache-control": "no-store" }, body: data });
       if (url.origin !== origin) return route.abort("blockedbyclient");
       if (url.pathname.startsWith("/api/canvas/")) return route.fulfill({ json: { data: {
-        nodes: [{ id: nodeId, type: "image", updated_at: current.version, data: { prompt: "saved goal", src: image ? source : undefined,
+        nodes: [{ id: nodeId, type: nodeType, updated_at: current.version, data: { prompt: "saved goal", src: image ? source : undefined,
           options: outputs.map(output => output.src) } },
           ...refs.map(({ id, src }) => ({ id, type: "image", data: { src } }))],
         connections: refs.map(({ id }) => ({ id: `link-${id}`, source: id, target: nodeId })),
@@ -239,6 +240,8 @@ async function checkVisualReview() {
   }
   assert.equal(observation.body.metadata.acu_tapnow, "review_v1");
   assert.equal(review.body.metadata.acu_tapnow, "review_v1");
+  assert.equal(review.body.metadata.acu_tapnow_learn, "prompt_v1");
+  for (const call of [observation, failed, retry, update]) assert.ok(!("acu_tapnow_learn" in call.body.metadata));
   assert.equal(recall.body.prompt, prompt);
   assert.ok(recall.body.context.startsWith("[ACU TapNow v1]\n"));
   assert.match(recall.body.context, /结果图为红色/);
@@ -270,7 +273,11 @@ async function checkVisualReview() {
   assert.notEqual(next.requests[3].body.metadata.acu_review_id, review.body.metadata.acu_review_id);
 
   const disabled = await runReview({ ...options, settings: { llmIncludeImages: false } });
-  assert.equal(disabled.requests.length, 2);
+  assert.equal(disabled.requests.length, 3);
+  assert.equal(disabled.requests.filter(call => call.method === "POST").length, 2);
+  assert.equal(disabled.requests[2].body.metadata.acu_tapnow_learn, "prompt_v1");
+  assert.deepEqual(JSON.parse(disabled.requests[2].body.input[0].content[0].text).image_materials, []);
+  assert.match(disabled.requests[2].body.instructions, /不得声称看见画面/);
   assert.doesNotMatch(JSON.stringify(disabled.requests), /data:image|files\.tapnow|input_image/);
   const legacy = await runReview({ ...options, request: async (...args) => ({ ...await request(...args), headers: {} }),
     afterReview: async ({ page }) => assert.equal(await page.locator(".feedback").count(), 0) });
@@ -329,6 +336,7 @@ async function checkVisualReview() {
     ? { status: 200, body: { ...capability, canWrite: false } } : request(method, ...args),
     afterReview: async ({ page }) => assert.equal(await page.locator(".feedback").count(), 0) });
   assert.equal(readOnly.requests[3].body.model, capability.model);
+  assert.ok(!readOnly.requests[3].body.metadata.acu_tapnow_learn);
   assert.deepEqual(readOnly.requests[3].body.input[0].content.slice(1).map(item => item.image_url), [url(red), url(blue)]);
   let canWrite = true;
   const revoked = await runReview({ ...options, feedback, beforeFeedback: () => { canWrite = false; },

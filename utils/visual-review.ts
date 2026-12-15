@@ -11,8 +11,8 @@ export interface ReviewTicket {
   binding: string;
 }
 
-export async function videoTeam(settings: ReviewSettings, key: string, unavailable?: (reason: string) => void): Promise<{ canWrite: boolean } | null> {
-  if (!key || !settings.enabled || !settings.llmEnabled || !settings.llmIncludeImages) return null;
+export async function videoTeam(settings: ReviewSettings, key: string, unavailable?: (reason: string) => void, textOnly = false): Promise<{ canWrite: boolean } | null> {
+  if (!key || !settings.enabled || !settings.llmEnabled || (!textOnly && !settings.llmIncludeImages)) return null;
   let base: string;
   try { base = normalizeAcuEndpoint(settings.llmBaseUrl); } catch { return null; }
   const signal = AbortSignal.timeout(20_000);
@@ -35,9 +35,18 @@ export async function videoTeam(settings: ReviewSettings, key: string, unavailab
 }
 
 export function draftIdentity(draft: ReviewDraft) {
-  return JSON.stringify([draft.canvasId, draft.nodeId, draft.nodeInfo?.updatedAt, draft.prompt, draft.promptSource,
+  return JSON.stringify([draft.canvasId, draft.nodeId, draft.nodeType, draft.nodeInfo?.updatedAt, draft.prompt, draft.promptSource,
     draft.upstreamSummary, draft.referenceBindings, draft.imageOverflow, draft.outputOverflow, videoDraftIdentity(draft),
     draft.imageMaterials?.map(i => [i.materialId, i.role, i.sourceNodeId, i.url, i.version])]);
+}
+
+export function learnablePrompt(draft: ReviewDraft, includeImages: boolean) {
+  if (!draft.nodeId || !draft.canvasId || !draft.prompt?.trim() || !["image", "video", "text"].includes(draft.nodeType || "") ||
+      !["focused-node-input", "running-node-prompt", "tapnow-api.node.data.prompt"].includes(draft.promptSource || "")) return false;
+  // Sampled video uses the server's prompt-only contract. Static images must fit as a complete set.
+  if (includeImages && draft.videoMaterials?.length) return true;
+  if (includeImages && draft.imageMaterials?.length) return !feedbackLimit(draft, "");
+  return imageReviewTurn(draft, false).content[0].text.length <= 64_000;
 }
 
 export async function digest(text: string) {
@@ -88,7 +97,7 @@ export async function observeImages(draft: ReviewDraft, settings: ReviewSettings
 }
 
 export async function submitFeedback(settings: ReviewSettings, key: string, draft: ReviewDraft,
-  ticket: ReviewTicket, feedbackId: string, text: string) {
+  ticket: ReviewTicket, feedbackId: string, text: string, verifyCurrent: () => Promise<void>) {
   if (!key || !settings.enabled || !settings.llmEnabled || !settings.llmIncludeImages ||
       !ticket?.requestId || ticket.binding !== await accountBinding(ticket.reviewId, settings, key)) {
     throw new Error("审阅配置或账号已变化，请重新审阅。");
@@ -97,6 +106,7 @@ export async function submitFeedback(settings: ReviewSettings, key: string, draf
   const limit = feedbackLimit(draft, ticket.assistant);
   if (limit) throw new Error(limit);
   if (!(await videoTeam(settings, key))?.canWrite) throw new Error("无法确认 GYZ 团队反馈权限，未发送。请重试。");
+  await verifyCurrent();
   const response = await sendTurn(settings, key, ticket.reviewId, feedbackId, {
     metadata: { acu_tapnow: "feedback_v1", acu_review_id: ticket.reviewId,
       acu_review_request_id: ticket.requestId, acu_feedback_id: feedbackId },

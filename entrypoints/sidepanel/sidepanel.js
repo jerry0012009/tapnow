@@ -1,27 +1,13 @@
-import {
-  MAX_CONTEXT_CHARS,
-  MAX_SOURCE_CHARS,
-  SHOTLIST_SOURCE,
-  buildLocalAssist,
-  buildPrompt,
-  readShotlist
-} from "./lib/draft.js";
 import { capturePage } from "./lib/page-context.js";
 import { collectOriginals, fetchOriginal, originalArchive } from "./lib/originals.js";
 import { companionRoute } from "../../utils/tapnow-route";
-import { loadCompanionSettings } from "../../utils/companion-settings";
-import { answerQuestion } from "../../utils/llm";
-
 const DB_NAME = "workrally-copilot";
 const DB_VERSION = 1;
 const STORE_NAME = "backups";
 
 const state = {
-  context: null,
-  contextRevision: 0,
   backups: [],
-  packingId: null,
-  activeRequest: null
+  packingId: null
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -39,30 +25,9 @@ function setFeedback(message, isError = false) {
   feedback.style.color = isError ? "var(--danger)" : "var(--green)";
 }
 
-function setResult(element, text, isError = false) {
-  element.textContent = text;
-  element.classList.remove("is-hidden");
-  element.classList.toggle("error", isError);
-}
-
 async function getActiveTab() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   return tabs[0];
-}
-
-async function showSiteHint() {
-  const tab = await getActiveTab();
-  const url = tab?.url && new URL(tab.url);
-  let hint = "普通网页请先点浏览器的副驾驶图标授权。可先选中文字，再读取当前页。";
-  if (url?.origin === "https://workrally.qq.com") {
-    hint = /^\/toolbox\/canvas(?:\/|$)/.test(url.pathname)
-      ? "选中一个节点并展开提示词，再读取当前页。"
-      : "请登录 WorkRally，点击「无限画布」并打开具体画布，再读取当前页。";
-  } else if (["https://app.tapnow.ai", "https://app.tapnow.media"].includes(url?.origin)) {
-    hint = companionRoute(tab.url).canvasId ? "点击「节点审阅」检查聚焦节点，或读取当前画布。"
-      : "请登录 TapNow，从「工作空间」进入具体画布，再读取当前页。";
-  }
-  $("#siteHint").textContent = hint;
 }
 
 function openDb() {
@@ -98,112 +63,6 @@ async function refreshBackups() {
   const backups = await transaction("readonly", store => store.getAll());
   state.backups = backups.sort((a, b) => b.createdAt - a.createdAt);
   renderBackups();
-}
-
-function renderContext() {
-  const summary = $("#contextSummary");
-  const context = state.context;
-  if (!context) {
-    summary.classList.add("is-hidden");
-    $("#pageTitle").textContent = "尚无上下文";
-    $("#pageUrl").textContent = "读取当前页或导入项目资料";
-    $("#pageUrl").title = "";
-    $("#contextStats").textContent = "0 字";
-    $("#contextExcerpt").textContent = "";
-    $("#contextChips").replaceChildren();
-    return;
-  }
-  summary.classList.remove("is-hidden");
-  $("#pageTitle").textContent = context.title;
-  $("#pageUrl").textContent = context.source;
-  $("#pageUrl").title = context.source;
-  $("#contextKind").textContent = context.kind === "project" ? "已导入项目资料" : "页面上下文";
-  $("#contextStats").textContent = `${context.text.length.toLocaleString()} 字`;
-  $("#contextExcerpt").textContent = context.text + (context.truncated ? "\n摘要仅显示前 14,000 字。" : "");
-  const chips = context.kind === "project" ? [context.shots ? `${context.shots.length} 个场次` : "纯文本", "本次侧栏会话"] : [
-    context.selection ? "已选区" : "页面文本",
-    `${context.headings.length} 个标题`,
-    `${context.media.images} 图`,
-    `${context.media.videos} 视频`,
-    `${context.media.canvases} canvas`,
-    ...(context.canvas ? [
-      context.canvas.site === "tapnow" ? "TapNow 画布" : "WorkRally 画布",
-      `${context.canvas.nodeCount} 节点`,
-      `${context.canvas.edgeCount} 连线`
-    ] : [])
-  ];
-  $("#contextChips").replaceChildren(...chips.map((chip) => {
-    const span = document.createElement("span");
-    span.className = "chip";
-    span.textContent = chip;
-    return span;
-  }));
-}
-
-function replaceContext(context) {
-  state.context = context;
-  state.contextRevision += 1;
-  state.activeRequest?.abort();
-  $("#question").value = "";
-  $("#answerBox").textContent = "";
-  $("#answerBox").classList.add("is-hidden");
-  $("#assistBox").value = "";
-  $("#assistBox").classList.add("is-hidden");
-  $("#assistActions").classList.add("is-hidden");
-  $("#exportHandoff").classList.add("is-hidden");
-  $("#exportCanvasSnapshot").classList.toggle("is-hidden", !context?.canvas);
-  renderContext();
-}
-
-function invalidateContext(message) {
-  replaceContext(null);
-  setResult($("#answerBox"), message, true);
-  setFeedback(message, true);
-}
-
-function renderImportHint() {
-  const formatHint = $("#importFormat").value === "shotlist"
-    ? "粘贴 workrally shotlist list --series-id <ID> -o json 的输出。读取 story_list 下的场次 ID 与图片、视频、音频提示词。"
-    : "粘贴项目简介、场次笔记或素材名称。也可粘贴经删减的 CLI 只读输出，作为普通文本处理。";
-  $("#importHint").textContent = `${formatHint} 上限 14,000 字符。请先移除凭据和临时素材链接。`;
-}
-
-function toggleImport(open) {
-  $("#projectImport").classList.toggle("is-hidden", !open);
-  $("#openImport").setAttribute("aria-expanded", String(open));
-  if (open) $("#importFormat").focus();
-}
-
-function handleImport(event) {
-  event.preventDefault();
-  replaceContext(null);
-  const input = $("#importText").value;
-  const label = $("#importSource").value.trim();
-  try {
-    if (input.length > MAX_CONTEXT_CHARS) throw new Error("粘贴内容超过 14,000 字符，请删减后重试");
-    if (!input.trim()) throw new Error("请粘贴非空的项目资料");
-    if (label.length > MAX_SOURCE_CHARS) throw new Error("项目名 / 来源备注超过 120 字符");
-    const shots = $("#importFormat").value === "shotlist" ? readShotlist(input) : null;
-    const text = shots ? shots.join("\n\n") : input.trim();
-    if (text.length > MAX_CONTEXT_CHARS) throw new Error("整理后的场次超过 14,000 字符，请分批导入");
-    replaceContext({
-      kind: "project",
-      title: label || (shots ? "场次列表" : "项目资料"),
-      source: shots ? SHOTLIST_SOURCE : "用户粘贴 · 项目纯文本",
-      text,
-      shots,
-      capturedAt: new Date().toISOString()
-    });
-    event.currentTarget.reset();
-    renderImportHint();
-    toggleImport(false);
-    $("#openImport").focus();
-    setStatus("success");
-    setFeedback("已在侧栏导入项目资料");
-  } catch (error) {
-    setStatus("error");
-    setFeedback(`导入失败：${error.message}`, true);
-  }
 }
 
 function renderBackups() {
@@ -386,69 +245,27 @@ function datePart(timestamp) {
   return new Date(timestamp).toISOString().replace(/[:.]/g, "-").slice(0, 19);
 }
 
-async function askModel(question, context) {
-  state.activeRequest = new AbortController();
-  const { signal } = state.activeRequest;
-  const { settings, apiKey } = await loadCompanionSettings(chrome.storage);
-  signal.throwIfAborted();
-  if (context !== await requireCurrentContext()) throw new DOMException("页面已切换", "AbortError");
-  return answerQuestion(buildPrompt(question, context), settings, apiKey, signal);
-}
-
-async function requireCurrentContext() {
-  const context = state.context;
-  if (!context) {
-    setFeedback("请先读取当前页或导入项目资料", true);
-    return null;
-  }
-  if (context.kind === "project") return context;
-  const tab = await getActiveTab();
-  if (state.context !== context) return null;
-  if (!tab?.id || tab.id !== context.tabId || tab.url !== context.url) {
-    invalidateContext("当前标签页已经切换或导航，旧上下文已清除。请重新读取当前页。");
-    return null;
-  }
-  return context;
-}
-
-async function capture(archive) {
+async function captureBackup() {
   const tab = await getActiveTab();
   if (!tab?.id || !/^https?:/.test(tab.url)) {
     throw new Error("请在普通网页点击扩展图标授权当前标签。浏览器内部页面不支持读取。");
   }
   const { canvasId } = companionRoute(tab.url);
   const [injection] = await chrome.scripting.executeScript({
-    target: { tabId: tab.id }, func: capturePage, args: [tab.url, canvasId, archive]
+    target: { tabId: tab.id }, func: capturePage, args: [tab.url, canvasId, true]
   }).catch(() => { throw new Error("页面不允许读取，请点击扩展图标重新授权。"); });
   const current = await getActiveTab();
   if (current?.id !== tab.id || current.url !== tab.url) throw new Error("标签页已切换，请重试。");
   const result = injection?.result;
   if (!result || result.error) throw new Error(result?.error || "页面没有返回内容，请刷新后重试。");
-  return archive ? result : { ...result, kind: "page", tabId: tab.id, url: tab.url };
-}
-
-async function handleReadPage() {
-  replaceContext(null);
-  const revision = state.contextRevision;
-  $("#readPage").disabled = true;
-  setStatus("working", "正在读取当前页…");
-  try {
-    const context = await capture(false);
-    if (revision !== state.contextRevision) return;
-    replaceContext(context);
-    setStatus("success", "已读取当前页，可继续问答或生成创作稿。");
-  } catch (error) {
-    if (revision === state.contextRevision) setStatus("error", "读取失败：" + error.message);
-  } finally {
-    $("#readPage").disabled = false;
-  }
+  return result;
 }
 
 async function handleBackup() {
   $("#backupPage").disabled = true;
   setStatus("working", "正在扫描页面并生成备份，请保持侧栏打开…");
   try {
-    const { previews, ...result } = await capture(true);
+    const { previews, ...result } = await captureBackup();
     const matched = new Set();
     result.media.originals = collectOriginals(result.url, previews, matched);
     if (result.scan) result.scan.matched = matched.size;
@@ -463,96 +280,9 @@ async function handleBackup() {
     }
     setStatus("success", `已保存。内嵌 ${embedded}/${images + canvases} 张图片或画布，识别到 ${backup.media.originals.length} 个原图链接，省略 ${videos} 视频、${audios} 音频。`);
   } catch (error) {
-    if (state.context?.kind === "page") replaceContext(null);
     setStatus("error", "备份失败：" + error.message);
   } finally {
     $("#backupPage").disabled = false;
-  }
-}
-
-async function handleQuestion() {
-  const context = await requireCurrentContext();
-  if (!context || state.context !== context || $("#askQuestion").disabled) return;
-  const question = $("#question").value.trim();
-  if (!question) {
-    setFeedback("先输入一个关于当前上下文的问题", true);
-    return;
-  }
-  const button = $("#askQuestion");
-  const cancelButton = $("#cancelQuestion");
-  button.disabled = true;
-  $("#answerBox").classList.add("is-hidden");
-  cancelButton.classList.remove("is-hidden");
-  setStatus("working", "模型处理中…");
-  try {
-    const answer = await askModel(question, context);
-    if (state.context !== context) return;
-    setResult($("#answerBox"), answer);
-    setStatus("success", "已生成回答");
-  } catch (error) {
-    if (state.context !== context) return;
-    const message = error.name === "AbortError" ? "已取消模型请求" : (error.message || "模型请求失败");
-    setResult($("#answerBox"), message, error.name !== "AbortError");
-    setStatus("error", message);
-  } finally {
-    button.disabled = false;
-    cancelButton.classList.add("is-hidden");
-    state.activeRequest = null;
-  }
-}
-
-async function handleAssist(kind) {
-  const context = await requireCurrentContext();
-  if (!context || state.context !== context) return;
-  $("#assistBox").value = buildLocalAssist(kind, context);
-  $("#assistBox").classList.remove("is-hidden");
-  $("#assistActions").classList.remove("is-hidden");
-  $("#exportHandoff").classList.remove("is-hidden");
-  setStatus("success");
-  setFeedback("创作稿已生成，可编辑和复制");
-}
-
-async function handleExportHandoff() {
-  const context = await requireCurrentContext();
-  if (!context || state.context !== context || $("#exportHandoff").classList.contains("is-hidden")) return;
-  const filename = `${safeFilename(context.title || "workrally-handoff")}-${datePart(Date.now())}.md`;
-  await downloadFile(filename, $("#assistBox").value, "text/markdown;charset=utf-8");
-  setFeedback("已请求下载当前 Markdown 稿件");
-}
-
-async function handleExportCanvasSnapshot() {
-  const context = await requireCurrentContext();
-  if (!context || state.context !== context || !context.canvas) return;
-  const filename = `${safeFilename(context.canvas.title || `${context.canvas.site}-canvas`)}-${datePart(Date.now())}.json`;
-  const snapshot = {
-    version: 1,
-    kind: "canvas-context-snapshot",
-    capturedAt: context.capturedAt,
-    source: context.source,
-    site: context.canvas.site,
-    canvasId: context.canvas.canvasId,
-    title: context.canvas.title,
-    nodeCount: context.canvas.nodeCount,
-    edgeCount: context.canvas.edgeCount,
-    nodes: context.canvas.nodes,
-    edges: context.canvas.edges,
-    coverage: context.canvas.coverage
-  };
-  await downloadFile(filename, JSON.stringify(snapshot, null, 2), "application/json;charset=utf-8");
-  setFeedback("画布上下文快照已导出，仅含页面可见字段，不含登录态");
-}
-
-async function handleCopyAssist() {
-  const context = await requireCurrentContext();
-  const draft = $("#assistBox");
-  if (!context || state.context !== context || draft.classList.contains("is-hidden")) return;
-  try {
-    await navigator.clipboard.writeText(draft.value);
-    setFeedback("已复制当前创作稿");
-  } catch {
-    draft.focus();
-    draft.select();
-    setFeedback("已选中创作稿，请按 Ctrl+C 或 ⌘C 复制", true);
   }
 }
 
@@ -561,49 +291,12 @@ function bindEvents() {
     $$(".tab").forEach((entry) => entry.classList.toggle("is-active", entry === tab));
     $$(".panel").forEach((panel) => panel.classList.toggle("is-active", panel.id === `panel-${tab.dataset.tab}`));
   }));
-  $("#readPage").addEventListener("click", handleReadPage);
-  $("#openImport").addEventListener("click", () => toggleImport($("#projectImport").classList.contains("is-hidden")));
-  $("#importFormat").addEventListener("change", renderImportHint);
-  $("#projectImport").addEventListener("submit", handleImport);
   $("#backupPage").addEventListener("click", handleBackup);
-  $("#askQuestion").addEventListener("click", handleQuestion);
-  $("#cancelQuestion").addEventListener("click", () => {
-    state.activeRequest?.abort();
-  });
-  $("#clearContext").addEventListener("click", () => {
-    replaceContext(null);
-    $("#projectImport").reset();
-    renderImportHint();
-    setStatus();
-    setFeedback("已清除当前上下文");
-  });
-  $$(".assist-card").forEach((card) => card.addEventListener("click", () => handleAssist(card.dataset.assist)));
-  $("#exportHandoff").addEventListener("click", handleExportHandoff);
-  $("#exportCanvasSnapshot").addEventListener("click", handleExportCanvasSnapshot);
-  $("#copyAssist").addEventListener("click", handleCopyAssist);
   $("#backupSearch").addEventListener("input", renderBackups);
 }
 
 async function init() {
-  const current = await chrome.windows.getCurrent();
-  function clearPage() {
-    void showSiteHint();
-    if (state.context?.kind === "page" || $("#readPage").disabled) {
-      invalidateContext("标签页或页面已切换，请重新读取当前页。");
-    }
-  }
-  chrome.tabs.onActivated.addListener(info => {
-    if (info.windowId === current.id) clearPage();
-  });
-  chrome.tabs.onUpdated.addListener((id, change) => {
-    if (change.url) void showSiteHint();
-    if (state.context?.tabId === id && (change.status === "loading" ||
-      (change.url && change.url !== state.context.url))) clearPage();
-  });
-  chrome.permissions.onRemoved.addListener(clearPage);
   bindEvents();
-  void showSiteHint();
-  renderImportHint();
   await refreshBackups();
 }
 
