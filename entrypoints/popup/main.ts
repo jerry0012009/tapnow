@@ -150,7 +150,7 @@ $("save").addEventListener("click", async () => {
     });
     const apiKey = ($("apiKey") as HTMLInputElement).value.trim();
     await browser.storage.sync.set(next);
-    await browser.storage.local.set({ runtimeConnection: null, ...(apiKey ? { apiKey } : {}) });
+    if (apiKey) await browser.storage.local.set({ runtimeConnection: null, runtimePendingReceipt: null, apiKey });
     if (apiKey) $<HTMLInputElement>("apiKey").value = "";
     $("status").dataset.state = "success";
     $("status").textContent = "已保存。刷新 TapNow 页面后生效。";
@@ -166,7 +166,7 @@ bindRuntimePopup($<HTMLButtonElement>("runtime-connect"), $("runtime-status"), "
   }
   $<HTMLInputElement>("llmEnabled").checked = settings.llmEnabled;
   $<HTMLInputElement>("apiKey").value = "";
-  $<HTMLInputElement>("apiKey").placeholder = "已配置，留空表示不修改";
+  $<HTMLInputElement>("apiKey").placeholder = "由 ACU Runtime 代办";
 });
 
 let pendingConfig: RuntimeConfig | null = null;
@@ -198,7 +198,7 @@ $("runtime-import").addEventListener("click", async () => {
   $<HTMLButtonElement>("save").disabled = true;
   $<HTMLButtonElement>("runtime-import").disabled = true;
   try {
-    await browser.storage.local.set({ apiKey: config.apiKey, companionTrialDefaultsVersion: 1, runtimeConnection: null });
+    await browser.storage.local.set({ apiKey: config.apiKey, companionTrialDefaultsVersion: 1, runtimeConnection: null, runtimePendingReceipt: null });
     await browser.storage.sync.set({
       ...config.settings,
       llmEnabled: true,

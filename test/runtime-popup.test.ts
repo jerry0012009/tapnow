@@ -12,19 +12,19 @@ test("popup connects locally without tabs or URL navigation, retries, and never 
     const data: Record<string,any> = {};
     let available = false, claims = 0, saved = 0;
     const runtime = {getManifest:()=>({version:"0.1.25"}),sendNativeMessage:async (_host:string,msg:any)=>{
-      if (!available) return {ok:false,error:"no grant"};
-      if (msg.action === "connect") {
+      if (!available) return {ok:false,error:"请点击连接，使用 Runtime 当前账号"};
+      if (msg.action === "pair") {
         claims++;
-        return {ok:true,grant:"a".repeat(64),config:{kind:"acu-tapnow-companion",schema:1,apiKey:"sk-popup-fixture",settings:{llmBaseUrl:"https://console.acucompute.com/v1",llmProtocol:"responses",llmModel:"gpt-6.1-sol"}}};
+        return {ok:true,grant:"a".repeat(64),settings:{llmBaseUrl:"https://console.acucompute.com/v1",llmProtocol:"responses",llmModel:"gpt-6.1-sol"}};
       }
-      assert.equal(data.apiKey,"sk-popup-fixture");
+      assert.equal(msg.action,"commit");assert.equal(data.apiKey,"");
       return {ok:true};
     }};
     bindRuntimePopup(button as unknown as HTMLButtonElement,status as unknown as HTMLElement,"companion",runtime,
       {get:async()=>({...data}),set:async value=>{Object.assign(data,value);}},async()=>{saved++;});
     const settle=()=>new Promise(resolve=>setImmediate(resolve));
     await settle();
-    assert.match(status.textContent,/no grant/);assert.match(status.textContent,/副驾驶/);assert.match(status.textContent,/重新连接/);assert.equal(button.disabled,false);assert.equal(saved,0);
+    assert.match(status.textContent,/点击连接/);assert.doesNotMatch(status.textContent,/重新接入|再在这里重试/);assert.equal(button.disabled,false);assert.equal(saved,0);
     assert.equal(status.dataset.state,"error");
     available=true;events.click();events.click();
     await settle();
@@ -37,7 +37,7 @@ test("popup connects locally without tabs or URL navigation, retries, and never 
   }
 });
 
-test("saved companion remains usable when Runtime authorization expires without claiming connection", async () => {
+test("expired Runtime cannot claim a legacy account is still usable", async () => {
   const old = Object.getOwnPropertyDescriptor(globalThis,"navigator");
   Object.defineProperty(globalThis,"navigator",{configurable:true,value:{locks:{request:async (_:string,fn:()=>unknown)=>fn()}}});
   try {
@@ -48,7 +48,7 @@ test("saved companion remains usable when Runtime authorization expires without 
       {getManifest:()=>({version:"0.1.30"}),sendNativeMessage:async()=>{throw Error("本机授权已过期");}},
       {get:async()=>data,set:async()=>{throw Error("must not rewrite saved credentials");}},async()=>{connected++;});
     await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(connected,1);assert.match(status.textContent,/本机配置已保存/);assert(!status.textContent.startsWith("已连接"));
-    assert.equal(status.dataset.state,"saved");
+    assert.equal(connected,0);assert.match(status.textContent,/启动或更新/);assert(!status.textContent.startsWith("已连接"));
+    assert.equal(status.dataset.state,"error");
   } finally {if(old)Object.defineProperty(globalThis,"navigator",old);else Reflect.deleteProperty(globalThis,"navigator");}
 });

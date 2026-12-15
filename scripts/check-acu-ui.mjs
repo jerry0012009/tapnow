@@ -26,8 +26,8 @@ try {
           onMessage: { addListener() {} },
           sendNativeMessage: async (_host, message) => {
             if (globalThis.uiFixture.native === "error") throw Error("ACU Runtime 暂未授权");
-            if (message.action === "ack") return { ok: true };
-            return { ok: true, grant: "a".repeat(64), ...(edition === "companion" ? { config: { kind: "acu-tapnow-companion", schema: 1, apiKey: "fixture-not-a-real-key", settings: { llmBaseUrl: "https://acu.best/v1", llmProtocol: "responses", llmModel: "gpt-6.1-sol" } } } : {}) };
+            if (["ack", "commit"].includes(message.action)) return { ok: true };
+            return { ok: true, grant: "a".repeat(64), ...(edition === "companion" ? { settings: { llmBaseUrl: "https://acu.best/v1", llmProtocol: "responses", llmModel: "gpt-6.1-sol" } } : {}) };
           },
           sendMessage: async message => {
             if (message.type === "tapnow:ensure-backup-bridge") return { ok: true, hasSession: true, title: "ACU 创意项目 · 品牌影片" };
@@ -55,7 +55,7 @@ try {
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.message));
     await page.goto("https://acu-ui.test/popup.html");
-    await page.getByText(/ACU Runtime 暂未授权/).waitFor();
+    await page.getByText(/请启动或更新 ACU Runtime/).waitFor();
     assert.equal(await page.locator("#runtime-status").getAttribute("data-state"), "error");
     assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor), "rgb(17, 18, 20)");
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -125,7 +125,7 @@ try {
     await page.evaluate(() => { document.querySelector(".popup-content").scrollTop = 0; });
     await page.screenshot({ path: path.join(output, `${edition}-connected.png`), fullPage: true });
     await page.goto("https://acu-ui.test/connect.html");
-    await page.getByText(/请在 ACU Runtime 点击/).waitFor();
+    await page.getByText(/请启动或更新 ACU Runtime/).waitFor();
     await page.screenshot({ path: path.join(output, `${edition}-connect-retry.png`) });
     await page.evaluate(() => { globalThis.uiFixture.native = "ready"; });
     await page.getByRole("button", { name: "重新连接", exact: true }).click();
