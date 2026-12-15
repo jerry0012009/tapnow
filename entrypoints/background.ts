@@ -95,10 +95,14 @@ export default defineBackground(() => {
             accessNotice = `${reason}，本次按普通设置审阅，仅发送参考图，不提供团队反馈。可重新检测。`;
           }) : null;
       // The legacy path only sends references. Never expand its billable media set.
-      if (!team) draft = { ...draft, outputOverflow: false,
-        imageMaterials: draft.imageMaterials?.filter(image => image.role !== "focused-node-output") };
-      checkReviewImages(draft, settings.llmIncludeImages);
-      if (!hasReviewContent(draft, settings.llmIncludeImages)) {
+      if (team) {
+        checkReviewImages(draft, settings.llmIncludeImages);
+      } else {
+        draft = { ...draft, outputOverflow: false,
+          imageMaterials: draft.imageMaterials?.filter(image => image.role !== "focused-node-output") };
+      }
+      const usableMedia = draft.videoMaterials?.length || draft.imageMaterials?.some(image => image.dataUrl);
+      if (!hasReviewContent(draft, settings.llmIncludeImages && Boolean(usableMedia))) {
         const outputExcluded = message.draft.imageMaterials?.some((image: { role: string }) => image.role === "focused-node-output");
         return { ok: false, skipped: true, error: `${accessNotice}${outputExcluded ? "已有结果未发送。" : ""}没有足够的可审内容，未调用模型。请补充创作目标或提供可发送的素材。` };
       }

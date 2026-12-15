@@ -1114,20 +1114,20 @@ export default defineContentScript({
       ): Promise<ReviewDraft> {
         if (!draft.imageMaterials?.length) return draft;
         const imageMaterials = [];
+        let { imageOverflow, outputOverflow } = draft;
         let chars = 0;
         for (const image of draft.imageMaterials) {
-          if (image.dataUrl) {
-            imageMaterials.push(image);
+          const captured = image.dataUrl ? { dataUrl: image.dataUrl, compression: image.compression,
+            sourceUrl: image.captureSourceUrl } : await captureImage(image.url);
+          const length = captured.dataUrl?.length || 0;
+          if (chars + length > MAX_IMAGE_DATA_URL_CHARS) {
+            // Keep the original slot so later references retain their Image N binding.
+            if (image.role === "focused-node-output") outputOverflow = true;
+            else imageOverflow = true;
+            imageMaterials.push({ ...image, dataUrl: undefined, captureError: "超出图片预算" });
             continue;
           }
-          const captured = await captureImage(image.url);
-          chars += captured.dataUrl?.length || 0;
-          if (chars > MAX_IMAGE_DATA_URL_CHARS) {
-            // References precede outputs. Keep them intact for the reference-only path.
-            if (image.role !== "focused-node-output") return { ...draft, imageOverflow: true };
-            return { ...draft, outputOverflow: true,
-              imageMaterials: [...imageMaterials, ...draft.imageMaterials.slice(imageMaterials.length)] };
-          }
+          chars += length;
           imageMaterials.push({
             ...image,
             version: captured.dataUrl ? await digest(captured.dataUrl) : undefined,
@@ -1137,7 +1137,7 @@ export default defineContentScript({
             compression: captured.compression
           });
         }
-        return { ...draft, imageMaterials };
+        return { ...draft, imageMaterials, imageOverflow, outputOverflow };
       }
 
       function escapeHtml(value: unknown): string {
@@ -1216,8 +1216,12 @@ export default defineContentScript({
             ? `文字 ${draft.textMaterials?.length || 0} 项 · 图片 ${imageCount} 项（引用 ${referenceImageCount}，产物 ${outputImageCount}） · 可发送图片 ${payloadStats.sentCount} 项 · ${formatBytes(payloadStats.sentImageBytes)}`
             : `文字 ${draft.textMaterials?.length || 0} 项 · 图片 ${imageCount} 项（引用 ${referenceImageCount}，产物 ${outputImageCount}） · 正在检查图片可发送性`
           : `文字 ${draft.textMaterials?.length || 0} 项 · 图片 ${imageCount} 项（引用 ${referenceImageCount}，产物 ${outputImageCount}） · 图片发送未开启`;
+        const missingReferences = (draft.imageMaterials || [])
+          .filter(image => image.role === "upstream-reference" && !selectedImageIds.has(image.materialId))
+          .map(image => `${image.materialId} ${image.captureError === "超出图片预算" ? "超出预算" : "读取失败"}，未发送。`)
+          .join("");
         const imageNotice = state.settings.llmIncludeImages
-          ? llm ? `已发送 ${payloadStats.sentCount} 张图片。${(outputImageCount || draft.outputOverflow) && !llm.teamReview ? "当前审阅范围仅含参考图，已有结果未发送，无法评价。" : ""}`
+          ? llm ? `已发送 ${payloadStats.sentCount} 张图片。${missingReferences}${draft.imageOverflow && !missingReferences ? "超过数量上限的参考图未发送。" : ""}${(outputImageCount || draft.outputOverflow) && !llm.teamReview ? "当前审阅范围仅含参考图，已有结果未发送，无法评价。" : ""}`
             : draft.imageOverflow || draft.outputOverflow ? "图片超出审阅预算，请减少素材后重试。"
             : requestDiagnostics?.phase === "started"
             ? `正在请求 LLM 审阅，已等待 ${Math.floor(

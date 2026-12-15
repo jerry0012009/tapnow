@@ -1,10 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_SETTINGS } from "../utils/reviewer";
-import { checkReviewImages, imageReviewTurn } from "../utils/llm";
+import { checkReviewImages, imageReviewTurn, reviewWithLlm } from "../utils/llm";
 import { draftIdentity, feedbackLimit, videoTeam } from "../utils/visual-review";
 
 const image = { url: "https://files.tapnow.media/image?signature=hidden", dataUrl: "data:image/png;base64,AAAA", materialId: "image-1" };
+
+test("ordinary Responses sends one usable reference while GYZ rejects the same incomplete set", async () => {
+  const draft = { prompt: "检查两张参考图的构图和配色", imageMaterials: [
+    { ...image, role: "upstream-reference" },
+    { url: "https://files.tapnow.media/missing", materialId: "image-2", role: "upstream-reference", captureError: "HTTP 404" }
+  ] };
+  const settings = { apiKey: "fixture", baseUrl: "https://api.acucompute.com/v1", protocol: "responses" as const,
+    model: "gpt-6.1-sol", includeImages: true };
+  const calls: any[] = [];
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    calls.push(JSON.parse(String(init?.body)));
+    return Response.json({ output_text: JSON.stringify({ decision: "allow", summary: "仅审阅第一张", issues: [], suggestions: [] }) });
+  };
+  const result = await reviewWithLlm(draft, settings, { fetchImpl });
+  assert.equal(result.summary, "仅审阅第一张");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, settings.model);
+  assert.deepEqual(calls[0].input[0].content.filter((part: any) => part.type === "input_image"),
+    [{ type: "input_image", image_url: image.dataUrl }]);
+  await assert.rejects(reviewWithLlm(draft, { ...settings, model: "gpt-6.3-astra" },
+    { fetchImpl, reviewId: crypto.randomUUID() }), /image-2 原图读取失败/);
+  assert.equal(calls.length, 1);
+});
 
 test("preparation fails closed on missing images and aggregate, count or feedback overflow", () => {
   assert.throws(() => checkReviewImages({ imageMaterials: [image, { url: "u", materialId: "image-2" }] }, true), /image-2/);

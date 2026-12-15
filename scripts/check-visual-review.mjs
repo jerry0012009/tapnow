@@ -60,7 +60,7 @@ export async function runReview({ extensionDir = path.join(root, ".output/compan
       }
       const data = req.url() === source || req.url() === `${source}?variant_name=preview` ? current.image : [...refs, ...outputs].find(ref => ref.src === req.url())?.data;
       if (data) return route.fulfill({
-        status: current.failImage ? 404 : 200, contentType: mime(data), headers: { "access-control-allow-origin": origin,
+        status: current.failImage || url.pathname === current.failedPath ? 404 : 200, contentType: mime(data), headers: { "access-control-allow-origin": origin,
           "access-control-allow-credentials": "true", "cache-control": "no-store" }, body: data });
       if (url.origin !== origin) return route.abort("blockedbyclient");
       if (url.pathname.startsWith("/api/canvas/")) return route.fulfill({ json: { data: {
@@ -235,6 +235,20 @@ async function checkVisualReview() {
   const broken = await runReview({ ...options, beforeReview: ({ current }) => { current.failImage = true; } });
   assert.equal(broken.requests.filter(call => call.method === "POST").length, 0);
   assert.match(broken.summary, /原图读取失败/);
+  const ordinaryRequest = async (method, ...args) => method === "GET"
+    ? { status: 200, body: { version: 1, team: null, canWrite: false } } : request(method, ...args);
+  const mixed = { ...options, image: null, referenceImages: [blue, red],
+    beforeReview: ({ current }) => { current.failedPath = "/reference-2"; } };
+  const partial = await runReview({ ...mixed, request: ordinaryRequest,
+    afterReview: async ({ page }) => assert.match(await page.locator(".notice").allInnerTexts().then(items => items.join("")), /image-2.*未发送/) });
+  const partialCalls = partial.requests.filter(call => call.path === "/v1/responses");
+  assert.equal(partialCalls.length, 1);
+  assert.equal(partialCalls[0].body.model, "gpt-6.1-sol");
+  assert.deepEqual(partialCalls[0].body.input[0].content.filter(part => part.type === "input_image").map(part => part.image_url), [url(blue)]);
+  assert.match(partial.summary, /主体偏红/);
+  const teamPartial = await runReview(mixed);
+  assert.match(teamPartial.summary, /image-2 原图读取失败/);
+  assert.equal(teamPartial.requests.filter(call => call.method === "POST").length, 0);
   const ordinary = await runReview({ ...options, request: async (method, ...args) => method === "GET"
     ? { status: 200, body: { ...capability, team: "other" } } : request(method, ...args),
     afterReview: async ({ page }) => assert.match(await page.locator(".body").innerText(), /已有结果未发送/) });
@@ -248,6 +262,18 @@ async function checkVisualReview() {
   assert.equal(unavailable.requests[2].body.model, "gpt-6.1-sol");
   assert.ok(!JSON.stringify(unavailable.requests).includes(url(red)));
   const large = Buffer.concat([red, Buffer.alloc(7_700_000)]);
+  const oversizedReferences = { ...options, image: null, referenceImages: [large, large, blue] };
+  const budgeted = await runReview({ ...oversizedReferences, request: ordinaryRequest,
+    afterReview: async ({ page }) => assert.match(await page.locator(".body").innerText(), /image-2.*预算.*未发送/) });
+  const budgetCalls = budgeted.requests.filter(call => call.path === "/v1/responses");
+  assert.equal(budgetCalls.length, 1);
+  const sent = budgetCalls[0].body.input[0].content.filter(part => part.type === "input_image");
+  assert.equal(sent.length, 2);
+  assert.ok(sent[0].image_url === url(large) && sent[1].image_url === url(blue));
+  assert.match(budgetCalls[0].body.input[0].content.at(-2).text, /image-3/);
+  const teamOverBudget = await runReview(oversizedReferences);
+  assert.match(teamOverBudget.summary, /超过审阅上限/);
+  assert.equal(teamOverBudget.requests.filter(call => call.method === "POST").length, 0);
   const overflow = { ...options, image: large, additionalOutputs: [large] };
   const ordinaryLarge = await runReview({ ...overflow, request: async (method, ...args) => method === "GET"
     ? { status: 200, body: { version: 1, team: null, canWrite: false } } : request(method, ...args) });

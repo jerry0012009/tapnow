@@ -779,7 +779,6 @@ export async function reviewWithLlm(
   options: LlmRequestOptions = {}
 ): Promise<LlmReview> {
   if (!settings.apiKey) throw new Error("尚未配置 API Key。");
-  checkReviewImages(draft, settings.includeImages);
   const baseUrl = assertOpenAiUrl(settings.baseUrl, options.allowTestEndpoint);
   const fetchImpl = options.fetchImpl || fetch;
   const endpoint =
@@ -845,6 +844,7 @@ export async function reviewWithLlm(
     );
   };
   const reviewId = settings.protocol === "responses" && isAcuEndpoint(baseUrl) ? options.reviewId : undefined;
+  if (reviewId) checkReviewImages(draft, settings.includeImages);
   const visual = reviewId && settings.includeImages && draft.imageMaterials?.length && !draft.videoMaterials?.length;
   const headers = {
     ...(reviewId ? { "session-id": reviewId } : {}),
