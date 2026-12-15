@@ -8,7 +8,7 @@ import { ASTRA, hasFocusedOutput, hasReviewContent, type ReviewDraft } from "../
 import { prepareOriginal } from "../utils/review-image";
 import { messageListener } from "../utils/messages";
 import { TAPNOW_INTERNATIONAL_ORIGIN, tapnowOrigin } from "../utils/tapnow-site";
-import { prepareVideoMaterials } from "../utils/video";
+import { prepareVideoMaterials, videoFrameFits } from "../utils/video";
 import { normalizeAcuEndpoint } from "../utils/acu-endpoint";
 import { parseCreativeMemory } from "../utils/creative-memory";
 import { remainingTeamReviewMs } from "../utils/limits";
@@ -122,6 +122,9 @@ export default defineBackground(() => {
       if (outputOnly && !settings.llmIncludeImages) {
         return { ok: false, skipped: true, error: "图片与视频发送已关闭，无法审阅当前结果。可开启发送或填写当前节点提示词。" };
       }
+      const needsVideoFrame = outputOnly && draft.videoMaterials?.[0]?.role === "focused-video-output-unbound";
+      const frameBudgetError = { ok: false, skipped: true, error: "图片数量或大小已占满发送预算，当前视频帧无法发送。请减少参考图或缩小图片后重试。" };
+      if (needsVideoFrame && !videoFrameFits(draft)) return frameBudgetError;
       const hasMedia = settings.llmIncludeImages && Boolean(draft.imageMaterials?.length || draft.videoMaterials?.length);
       const team = sender.tab?.id && tapnowOrigin(sender.url) && draft.nodeId && (hasMedia || hasReviewContent(draft, false))
         ? await videoTeam(settings, apiKey, reason => {
@@ -151,6 +154,7 @@ export default defineBackground(() => {
         });
       }
       const outputSent = sentOutputIds(draft, settings.llmIncludeImages).length > 0;
+      if (needsVideoFrame && !outputSent && draft.videoMaterials?.[0]?.frames?.length) return frameBudgetError;
       if (outputOnly && !outputSent) return missingOutput();
       let memoryBase = "";
       try { memoryBase = normalizeAcuEndpoint(settings.llmBaseUrl); } catch { /* Non-ACU providers do not have ACU memory. */ }

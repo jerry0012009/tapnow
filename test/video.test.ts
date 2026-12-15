@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isVideoMaterial, prepareVideoMaterials, videoDraftIdentity } from "../utils/video";
-import { llmInternals } from "../utils/llm";
+import { isVideoMaterial, prepareVideoMaterials, videoDraftIdentity, videoFrameFits } from "../utils/video";
+import { llmInternals, sentOutputIds } from "../utils/llm";
+import { MAX_IMAGE_DATA_URL_CHARS } from "../utils/limits";
 import type { ReviewDraft } from "../utils/reviewer";
 
 const draft = (): ReviewDraft => ({ prompt: "评价参考视频的光线和动作", videoMaterials: [
@@ -47,6 +48,41 @@ test("result video identity changes invalidate stale advice", () => {
   const input = draft(), changed = draft();
   changed.videoMaterials![0]!.url = "https://files.tapnow.media/new.mov";
   assert.notEqual(videoDraftIdentity(input), videoDraftIdentity(changed));
+});
+
+test("video frame slots follow outgoing order even for missing references", () => {
+  const still = { url: "fixture", dataUrl: "data:image/png;base64,AAAA" };
+  const images = Array(31).fill(still);
+  assert.ok(videoFrameFits({ imageMaterials: images }));
+  assert.equal(videoFrameFits({ imageMaterials: [...images, { url: "missing" }] }), false);
+});
+
+test("an unsendable current frame stops reference sampling unless a goal or another frame is usable", async () => {
+  const header = "data:image/jpeg;base64,";
+  const small = "/9j/AAAA";
+  const frameChars = header.length + small.length;
+  const stills = (remaining: number) => {
+    const total = MAX_IMAGE_DATA_URL_CHARS - remaining - 3 * header.length;
+    return [6_000_000, 6_000_000, total - 12_000_000].map(size => ({ url: "fixture", dataUrl: header + "A".repeat(size) }));
+  };
+  assert.equal(videoFrameFits({ imageMaterials: stills(header.length) }), false);
+  for (const [remaining, prompt, expectedCalls] of [[frameChars, "", 2], [frameChars - 4, "", 1], [frameChars - 4, "有词", 2]] as const) {
+    const input = draft();
+    input.prompt = prompt;
+    input.imageMaterials = stills(remaining);
+    input.videoMaterials!.unshift({ materialId: "current", url: "https://files.tapnow.media/current.mp4", role: "focused-video-output-unbound" });
+    assert.ok(videoFrameFits(input));
+    let calls = 0;
+    const prepared = await prepareVideoMaterials(input, {
+      getManifest: () => ({ version: "0.1.38" }),
+      sendNativeMessage: async () => {
+        calls++;
+        return { ok: true, content: [small + "AAAA", small].map(data => ({ type: "image", mimeType: "image/jpeg", data })) };
+      }
+    });
+    assert.equal(calls, expectedCalls);
+    assert.equal(sentOutputIds(prepared, true).length, Number(remaining === frameChars));
+  }
 });
 
 test("audio evidence uses the existing local native channel, never the main reviewer key payload", async () => {

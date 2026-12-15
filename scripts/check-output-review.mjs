@@ -108,11 +108,11 @@ async function exercise({ video, prompt, upstreamText, enabled = true, team = tr
   }
 }
 
-async function checkVideoSelection({ video, prompt, team, failed, candidates, references, expected }) {
+async function checkVideoSelection({ video, prompt, team, failed, candidates, references, expected, stills = 0 }) {
   const sampled = [];
   const result = await runReview({ extensionDir, video, prompt, upstreamText: upstream,
     nodeType: video ? "video" : "image", nodeId: video ? "video-target" : "image-target",
-    image: video ? undefined : bytes(image), referenceVideoCount: references,
+    image: video ? undefined : bytes(image), referenceVideoCount: references, referenceImages: Array(stills).fill(bytes(reference)),
     additionalOutputs: candidates ? [bytes(image)] : [], timeout: 45_000,
     beforeReview: ({ worker }) => worker.evaluate(({ frame, failed }) => {
       self.sampled = [];
@@ -135,7 +135,12 @@ async function checkVideoSelection({ video, prompt, team, failed, candidates, re
   });
   assert.deepEqual(sampled, expected.map(path => ["com.acucompute.video", path, true]));
   const posts = result.requests.filter(call => call.method === "POST");
-  console.log({ video, prompt: Boolean(prompt), team, failed, candidates, references, sampled, posts: posts.length });
+  console.log({ video, prompt: Boolean(prompt), team, failed, candidates, references, stills, sampled, posts: posts.length });
+  if (stills === 32 && !prompt) {
+    assert.equal(result.requests.length, 0);
+    assert.match(result.summary, /未发起审阅[\s\S]*预算[\s\S]*视频帧无法发送/);
+    return;
+  }
   if (failed || (!team && !video)) assert.doesNotMatch(result.summary, /直接审阅当前结果|对照提示词审阅当前结果/);
   if (!prompt && (failed || (!team && !video))) {
     assert.equal(posts.length, 0);
@@ -156,6 +161,7 @@ async function checkVideoSelection({ video, prompt, team, failed, candidates, re
     assert.ok(result.suggestions.some(value => value.includes("no frames")));
   } else if (video) {
     assert.deepEqual(current[0].sent_frames, ["video-1 @ 00:00:02"]);
+    if (stills === 31) assert.equal(final.input[0].content.filter(part => part.type === "input_image").length, 32);
     assert.match(result.summary, /直接审阅当前结果/);
   } else {
     assert.deepEqual(task.image_materials.map(item => item.role), team ? ["focused-node-output"] : []);
@@ -180,6 +186,9 @@ if (!baseline) {
   await checkVideoSelection({ ...selected, candidates: false, references: 1 });
   await checkVideoSelection({ ...selected, prompt: goal, references: 1, expected: ["/current.mp4", "/reference-1.mp4"] });
   await checkVideoSelection({ ...selected, failed: false, references: 3, expected: ["/current.mp4", "/reference-1.mp4", "/reference-2.mp4"] });
+  const budget = { video: true, prompt: "", team: true, references: 2 };
+  await checkVideoSelection({ ...budget, stills: 32, expected: [] });
+  await checkVideoSelection({ ...budget, stills: 31, expected: ["/current.mp4", "/reference-1.mp4", "/reference-2.mp4"] });
   const mixed = { video: false, prompt: "", team: false, references: 1, expected: [] };
   await checkVideoSelection(mixed);
   await checkVideoSelection({ ...mixed, prompt: goal, expected: ["/reference-1.mp4"] });
