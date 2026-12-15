@@ -2,7 +2,7 @@ import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import { loadCompanionSettings } from "../utils/companion-settings";
 import { checkReviewImages, LlmRequestError, reviewWithLlm, TAPNOW_PREFIX } from "../utils/llm";
-import { accountBinding, feedbackLimit, observeImages, submitFeedback, videoTeam, type ReviewTicket } from "../utils/visual-review";
+import { accountBinding, feedbackLimit, learnablePrompt, observeImages, submitFeedback, videoTeam, type ReviewTicket } from "../utils/visual-review";
 import { ASTRA, hasReviewContent, type ReviewDraft } from "../utils/reviewer";
 import { prepareOriginal } from "../utils/review-image";
 import { messageListener } from "../utils/messages";
@@ -78,9 +78,20 @@ export default defineBackground(() => {
     }
 
     const { settings, apiKey } = await loadCompanionSettings(browser.storage);
+    const verifyCurrent = async () => {
+      if (!sender.tab?.id || !tapnowOrigin(sender.url) || !message.clientRequestId) throw new Error("无法核对当前选区，未提交。");
+      const latest = await loadCompanionSettings(browser.storage);
+      if (latest.apiKey !== apiKey || JSON.stringify(latest.settings) !== JSON.stringify(settings)) {
+        throw new Error("审阅配置或账号已变化，请重新审阅。");
+      }
+      const current = await browser.tabs.sendMessage(sender.tab.id, {
+        type: "tapnow:verify-review", clientRequestId: message.clientRequestId
+      }, { frameId: sender.frameId }).catch(() => null);
+      if (!current?.ok) throw new Error("输入或素材已变化，请重新审阅。");
+    };
     if (message.type === "tapnow:review-feedback") {
       if (!tapnowOrigin(sender.url) || !sender.tab) return { ok: false, error: "反馈来源无效。" };
-      await submitFeedback(settings, apiKey, message.draft, message.ticket, message.feedbackId, message.text);
+      await submitFeedback(settings, apiKey, message.draft, message.ticket, message.feedbackId, message.text, verifyCurrent);
       return { ok: true };
     }
     if (!apiKey) return { ok: false, error: "尚未配置 API Key。" };
@@ -100,12 +111,15 @@ export default defineBackground(() => {
     let draft: ReviewDraft = message.draft;
     try {
       let accessNotice = "";
-      const team = draft.imageMaterials?.length && !draft.videoMaterials?.length
+      const hasMedia = settings.llmIncludeImages && Boolean(draft.imageMaterials?.length || draft.videoMaterials?.length);
+      const team = sender.tab?.id && tapnowOrigin(sender.url) && draft.nodeId && (hasMedia || hasReviewContent(draft, false))
         ? await videoTeam(settings, apiKey, reason => {
-            accessNotice = `${reason}，本次按普通设置审阅，仅发送参考图，不提供团队反馈。可重新检测。`;
-          }) : null;
+            accessNotice = `${reason}，本次按普通设置审阅，不提供团队反馈。可重新检测。`;
+          }, !hasMedia) : null;
+      const staticImages = settings.llmIncludeImages && draft.imageMaterials?.length && !draft.videoMaterials?.length;
       // The legacy path only sends references. Never expand its billable media set.
       if (team) {
+        if (!settings.llmIncludeImages) draft = { ...draft, imageMaterials: [], videoMaterials: [], referenceBindings: [] };
         checkReviewImages(draft, settings.llmIncludeImages);
       } else {
         draft = { ...draft, outputOverflow: false,
@@ -125,13 +139,14 @@ export default defineBackground(() => {
       try { memoryBase = normalizeAcuEndpoint(settings.llmBaseUrl); } catch { /* Non-ACU providers do not have ACU memory. */ }
       const reviewId = team ? crypto.randomUUID() : undefined;
       if (team) {
+        if (!staticImages) stage = "正在检索 GYZ 团队经验";
         // A live MV3 extension message resets the idle timer while the server is busy.
         reportProgress();
         progressTimer = setInterval(reportProgress, 20_000);
       }
       if (memoryBase) {
         try {
-          if (reviewId) {
+          if (reviewId && staticImages) {
             draft.visualFacts = await observeImages(draft, settings, apiKey, reviewId);
             stage = "正在检索 GYZ 团队经验";
             reportProgress();
@@ -158,6 +173,7 @@ export default defineBackground(() => {
         reportProgress();
       }
       const binding = reviewId && team?.canWrite ? await accountBinding(reviewId, settings, apiKey) : "";
+      if (team) await verifyCurrent();
       let ticket: ReviewTicket | undefined;
       let feedbackNotice = team && !team.canWrite ? "GYZ 团队经验只读，当前账号无反馈权限。" : accessNotice;
       const result = await reviewWithLlm(draft, {
@@ -169,9 +185,10 @@ export default defineBackground(() => {
         baseUrl: team ? memoryBase : settings.llmBaseUrl
       }, {
         clientRequestId: String(message.clientRequestId || ""), reviewId,
+        learnPrompt: team?.canWrite === true && learnablePrompt(draft, settings.llmIncludeImages),
         timeoutMs: team ? remainingTeamReviewMs(startedAt) : undefined,
         onReviewed(assistant, headers) {
-          if (!team?.canWrite || !reviewId) return;
+          if (!team?.canWrite || !reviewId || !staticImages) return;
           const requestId = headers.get("X-ACU-TapNow-Review");
           if (!requestId || headers.get("X-ACU-TapNow-Feedback") !== "gyz_v1") {
             feedbackNotice = "当前服务未确认 GYZ 团队反馈能力，反馈不可用。";

@@ -27,8 +27,8 @@ export default defineConfig({
   },
   manifest: {
     key: identity.key,
-    name: backup ? "TapNow Backup - 资产备份与本地画布" : "TapNow Companion - 副驾驶",
-    description: backup ? "Back up TapNow canvases, browse local assets and verify file integrity." : "TapNow 节点审阅、WorkRally 与 TapNow 画布摘要、上下文问答、创作稿和本地网页快照。",
+    name: backup ? "TapNow Backup - 资产备份与本地画布" : "TapNow Companion - 节点审阅",
+    description: backup ? "Back up TapNow canvases, browse local assets and verify file integrity." : "TapNow 节点审阅、WorkRally 与 TapNow 网页备份。",
     permissions: backup ? ["storage", "tabs", "scripting", "declarativeNetRequestWithHostAccess", "nativeMessaging"] : ["storage", "activeTab", "scripting", "nativeMessaging"],
     host_permissions: [
       ...TAPNOW_MATCHES,
@@ -37,7 +37,7 @@ export default defineConfig({
       ...(!backup ? ["https://workrally.qq.com/*", "https://api.openai.com/*", "https://*.acucompute.com/*", "https://*.acu.best/*"] : [])
     ],
     action: {
-      default_title: backup ? "TapNow 资产备份" : "TapNow 副驾驶"
+      default_title: backup ? "TapNow 资产备份" : "TapNow 节点审阅与网页备份"
     }
   }
 });

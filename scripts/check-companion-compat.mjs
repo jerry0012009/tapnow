@@ -315,6 +315,7 @@ try {
   assert.ok(requests.every((r) => r.method === "GET"));
   assert.ok(!requests.some((r) => r.path.includes(project)));
   for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+    await page.bringToFront();
     await page.setViewportSize(viewport);
     await page.goto(`https://app.tapnow.ai/canvas/${a}?classic=1`);
     await host.waitFor();
@@ -374,6 +375,7 @@ try {
       globalThis.fixtureRequests = [];
       globalThis.fetch = async (url, options) => {
         if (!String(url).startsWith("https://api.acucompute.com/")) throw new Error("External fetch blocked by fixture");
+        if (String(url).endsWith("/tapnow-capabilities")) return Response.json({ version: 1, team: null, canWrite: false });
         if (String(url).endsWith("/private-acu/creative-assist")) return new Response(JSON.stringify({ status: "ready", supplement: "Preserve the specified product identity.", references: [{ id: "fixture-memory", name: "Identity", quote: "Preserve product identity during scene integration." }] }), { headers: { "Content-Type": "application/json" } });
         globalThis.fixtureRequests.push(JSON.parse(options.body));
         return new Response(JSON.stringify({ output_text: JSON.stringify({ decision: "allow", summary: "FIXTURE-REVIEW-OK", issues: [], suggestions: [] }) }), { headers: { "Content-Type": "application/json" } });
@@ -391,7 +393,8 @@ try {
     await page.evaluate(() => document.querySelector("#tapnow-companion-host").remove());
     await host.waitFor();
     assert.equal(await host.locator(".launcher").count(), 1);
-    assert.equal(await host.locator(".creative").count(), 1);
+    assert.equal(await host.locator(".creative").count(), 0);
+    assert.equal(await host.locator(".backup-panel").count(), 1);
     await page.locator("textarea").click();
     await open();
     await host.locator(".detect").click();

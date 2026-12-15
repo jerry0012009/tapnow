@@ -4,7 +4,7 @@
 
 在 TapNow 画布选中节点，打开「节点审阅」，点击「检测」。0.1.35 在筛选准备好的图片时跳过了所有 `focused-node-output`，因此即使预检显示产物可读，只有产物图的节点也只会发文字。
 
-新版在已开启图片发送的静态图审阅上，以当前 Key 无缓存请求 ACU 的 `GET /v1/private-acu/tapnow-capabilities`。只有版本 1、团队 GYZ、模型 `gpt-6.3-astra`、强度 high 和布尔 `canWrite` 全部匹配才进入团队流程。团队模型只用于本次请求，不改本机或同步设置。非成员、受限 Key、旧服务和无有效授权时仍用用户配置，保留原参考图范围和模型调用次数，面板注明未发送的产物。非 ACU 不探测团队能力。关闭图片时不发送图，也不开放图文反馈。混合视频沿用原采样流程。
+节点审阅以当前 Key 无缓存请求 ACU 的 `GET /v1/private-acu/tapnow-capabilities`。只有版本 1、团队 GYZ、模型 `gpt-6.3-astra`、强度 high 和布尔 `canWrite` 全部匹配才进入团队流程。团队模型只用于本次请求，不改本机或同步设置。非成员、受限 Key、旧服务和无有效授权时仍用用户配置，保留原参考图范围和模型调用次数，面板注明未发送的产物。非 ACU 不探测团队能力。关闭图片时不发送图，也不开放图文反馈。混合视频沿用原采样流程。
 
 ## 请求和反馈
 
@@ -20,6 +20,20 @@
 从干净目录执行 `npm ci`、`npm run extension:zip`、`npm test`、`npm run backup:typecheck` 和 `npm audit --audit-level=high`。装好 Playwright Chromium 后运行 `npm run companion:test-visual`、`node scripts/check-acu-ui.mjs`、`node scripts/check-backup-flow.mjs`、`node scripts/check-backup-flow.mjs domestic` 和 `npm run companion:test-viewport`。桌面浏览器环境另执行 `TAPNOW_LIFECYCLE=1 npm run companion:test-compat`。稳定版 Chrome 可用 `TAPNOW_UI_INSTALL=1` 在独立配置中加载解压目录。
 
 本地 120 项测试通过，依赖审计 0 漏洞。以 d89268b 为基线的 Companion 类型检查双方均零诊断。Chrome 157.0.8103.78 原生加载候选 ZIP 的解压目录，经典版、V2、桌面、移动、快速切换画布和重挂载通过。首次直接使用 root 启动兼容性检查被沙箱拒绝，稳定版命令行也未注入扩展，改用普通用户和扩展管理页加载后通过。首次合成色图截图失败后改为 Canvas 生成相同尺寸的 PNG，保留面板截图。真实 MV3 使用离线网络夹具核对同文异图、可见建议、重放、重试、更新、换稿、权限、换账号、缺回执和关图。合成结果仅证明协议和交互，真实建议质量及服务端学习需独立联测。
+
+### 节点审阅追加回归
+
+两个站点的侧栏只展示网页备份与设置，点击备份时才采集页面。TapNow 画布浮条保留节点审阅。选区不明确时禁止提交。切换节点或画布会清除旧建议和反馈，正式审阅与反馈发送前再次核对选区、文字和图片版本。请求已经发往服务器后无法撤回，旧响应不展示到新节点。同一稿件重新检测失败时保留上次成功建议并标注来源。
+
+有写权限的 GYZ 成员在检测前可见自动评估告知。只有符合条件的当前输入、运行中提示或节点保存提示对应的正式审阅带 `metadata.acu_tapnow_learn=prompt_v1`。视觉提取、助手产出、上游生成文本、只读用户和手动反馈不带学习标记。文字审阅不做视觉提取，关图时发送零张图。带视频采样的审阅由服务端只评估原提示，成功完成、身份和写入均需服务端核验。受信审阅失败不自动重发，用户可以手动重试。普通用户和显式自定义提示保留原有约束。
+
+`node scripts/check-node-review.mjs` 使用离线 Chromium MV3 核对双站侧栏、手动备份、纯文字自动评估标记、失败保留建议、召回期间换稿和反馈期间切换节点。`npm run companion:test-visual` 另核对原图顺序、只读权限、预提取与人工反馈不带学习标记、关图和历史回归。测试使用模拟服务，不证明服务器已写入经验。
+
+### 文本节点的生成正文
+
+`ec8b13f` 对同一文本节点的原提示和生成正文分别取值时，普通请求携带正文，GYZ 请求丢失正文。`node --import tsx --test test/review-text-output.test.ts` 可复验。修复后两条路径都只发一次正式审阅，`prompt` 保留原提示，`focus_node.text` 携带当前节点的生成正文。GYZ 沿用单项 20000 字符上限，超长时标记 `text_truncated`。正文单独作为审阅材料，自动学习的文字依据仍为符合来源要求的原提示。人工反馈重放原审阅输入，最后一条只放用户纠偏原话。
+
+`node scripts/check-node-review.mjs` 还覆盖关闭图片、带图纠偏及节点 ID 和更新时间不变时更换正文。正文变化会使原审阅与反馈绑定失效，包括只改动截断位置之后的文字。
 
 ### 普通审阅缺图回归
 

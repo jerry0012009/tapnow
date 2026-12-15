@@ -2,9 +2,85 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_SETTINGS } from "../utils/reviewer";
 import { checkReviewImages, imageReviewTurn, reviewWithLlm } from "../utils/llm";
-import { draftIdentity, feedbackLimit, videoTeam } from "../utils/visual-review";
+import { draftIdentity, feedbackLimit, learnablePrompt, videoTeam } from "../utils/visual-review";
 
 const image = { url: "https://files.tapnow.media/image?signature=hidden", dataUrl: "data:image/png;base64,AAAA", materialId: "image-1" };
+
+const config = { apiKey: "fixture", baseUrl: "https://api.acucompute.com/v1", protocol: "responses" as const,
+  model: "gpt-6.1-sol", includeImages: true };
+const original = { canvasId: "canvas", nodeId: "text-1", nodeType: "text", prompt: "从远景跟拍", promptSource: "focused-node-input" };
+
+test("ordinary instructions are unchanged and GYZ local replacements are limited to built-in instructions", async () => {
+  const custom = "仅判断空间关系。不要改写原提示词。\n禁止建议替换句。";
+  for (const prompt of [custom, DEFAULT_SETTINGS.llmPrompt]) {
+    for (const trusted of [false, true]) {
+      let seen: any;
+      await reviewWithLlm(original, { ...config, prompt }, {
+        reviewId: trusted ? crypto.randomUUID() : undefined,
+        fetchImpl: async (_, init) => {
+          seen = JSON.parse(String(init?.body));
+          return Response.json({ output_text: JSON.stringify({ decision: "allow", summary: "完成", issues: [], suggestions: [] }) });
+        }
+      });
+      if (!trusted) {
+        assert.equal(seen.instructions, prompt);
+        assert.equal(seen.model, config.model);
+        assert.equal(seen.metadata, undefined);
+        assert.equal(seen.reasoning, undefined);
+      } else if (prompt === custom) {
+        assert.ok(seen.instructions.startsWith(`[ACU TapNow v1]\n${custom}\n`));
+        assert.doesNotMatch(seen.instructions, /可直接粘贴的替换句/);
+      } else {
+        assert.match(seen.instructions, /可直接粘贴的替换句/);
+        assert.doesNotMatch(seen.instructions, /不要改写原提示词/);
+      }
+    }
+  }
+});
+
+test("trusted reviews do not retry an uncertain network failure or remove the schema", async () => {
+  for (const error of [true, false]) {
+    let attempts = 0;
+    await assert.rejects(reviewWithLlm(original, config, { reviewId: crypto.randomUUID(), retryDelayMs: 0,
+      fetchImpl: async () => {
+        attempts++;
+        if (error) throw new Error("connection closed");
+        return Response.json({ error: "json_schema unavailable" }, { status: 503 });
+      } }));
+    assert.equal(attempts, 1);
+  }
+});
+
+test("only source prompts are eligible for evaluation, with no synthetic user feedback", () => {
+  for (const promptSource of ["focused-node-input", "tapnow-api.node.data.prompt", "running-node-prompt"]) {
+    assert.ok(learnablePrompt({ ...original, promptSource }, false));
+  }
+  for (const promptSource of ["direct-upstream-text-output", "tapnow-api.node.data.text", "focused-node-dom", null]) {
+    assert.equal(learnablePrompt({ ...original, promptSource }, true), false);
+  }
+  assert.equal(learnablePrompt({ ...original, prompt: "" }, false), false);
+  assert.equal(learnablePrompt({ ...original, imageMaterials: Array(9).fill(image) }, true), false);
+  assert.equal(learnablePrompt({ ...original, nodeId: null }, true), false);
+});
+
+test("video review retains sample markers and isolates prompt-only learning from the frame evidence", async () => {
+  let seen: any;
+  const draft = { ...original, nodeType: "video", videoMaterials: [{ materialId: "video-1", role: "focused-video-output-unbound" as const,
+    url: "https://files.tapnow.media/movie.mp4", frames: [{ timestamp: "00:00:02", dataUrl: "data:image/jpeg;base64,AAAA" }] }] };
+  await reviewWithLlm(draft, config, { reviewId: crypto.randomUUID(), learnPrompt: learnablePrompt(draft, true),
+    fetchImpl: async (_, init) => {
+      seen = JSON.parse(String(init?.body));
+      return Response.json({ output_text: JSON.stringify({ decision: "warn", summary: "完成", issues: [], suggestions: [] }) });
+    } });
+  assert.equal(seen.metadata.acu_tapnow_learn, "prompt_v1");
+  assert.equal(seen.input[0].type, "message");
+  const task = JSON.parse(seen.input[0].content[0].text);
+  assert.equal(task.video_materials.length, 1);
+  assert.equal(task.prompt, original.prompt);
+  assert.equal(task.image_materials.length, 0);
+  assert.match(seen.input[0].content[1].text, /00:00:02/);
+  assert.equal(seen.input[0].content[2].type, "input_image");
+});
 
 test("ordinary Responses sends one usable reference while GYZ rejects the same incomplete set", async () => {
   const draft = { prompt: "检查两张参考图的构图和配色", imageMaterials: [
