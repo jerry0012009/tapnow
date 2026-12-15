@@ -1,12 +1,8 @@
 # TapNow ZIP Distribution And Runtime Setup
 
-TapNow 0.1.26 simplifies connection screens to a current action and a short result.
-It retains native connection directly inside both Chrome action popups,
-without externally navigating to chrome-extension pages. It retains official
-login-source endpoint compatibility, including
-`console.acucompute.com`, for the Runtime installation flow. Based on upstream `f3df6c6`
-and native-connection source `b51fc5d`. Release assets are available only after
-the tagged plugin workflow completes successfully.
+Companion 0.1.37 connects to a signed-in ACU Runtime from Chrome. Keep Runtime
+running with a usable account key selected. If Chrome asks for a Runtime update,
+install it from Runtime's application update settings. Backup stays at 0.1.35.
 Selected installation is ZIP extraction plus Chrome Load Unpacked. Chrome Web
 Store is not required. No trial/shared production Key is bundled.
 
@@ -20,9 +16,10 @@ controls, cancellation and continuation using retained files. The post-connectio
 page links directly to TapNow. User action in Runtime authorizes preparation and
 configuration without an additional consent checkbox.
 
-On first install, `connect.html` opens automatically. User authorizes in Runtime;
-the extension claims the five-minute grant over `com.acucompute.tapnow`, saves the
-selected Key/model/endpoint locally, reads fields back and sends a receipt. Backup
+On first install, `connect.html` opens automatically. If Companion has not
+connected yet, click Connect in Chrome. Runtime handles managed requests.
+Companion saves the model settings and a local pairing receipt. After switching
+accounts or Chrome profiles, click Connect to use the current account. Backup
 rejects credentials. No Key copy/paste or configuration file is needed. Connection
 makes no inference request. Existing rules, prompt and image choices remain.
 Popup's JSON import is an advanced fallback; such files contain credentials.
@@ -37,10 +34,8 @@ disabled explicitly; storage does not migrate between IDs automatically.
 Supported ACU endpoints use HTTPS under `acucompute.com` or `acu.best`, including
 official subdomains and existing `/acu/v1` API paths. Imported and inference URLs
 reject credentials, queries, fragments, nonstandard ports and lookalike domains.
-The exact selected provider origin is retained. Key/config live in
-local storage only; team settings stay user-owned. Native connection pages use a
-browser lock, single-use grant and idempotent receipt for retries. Managed popup
-settings remain editable; manual save exits managed-model mode.
+The exact selected provider origin is retained. Saving ordinary settings keeps
+the pairing. Entering a manual key or importing a configuration replaces it.
 
 ## Publish And Update
 
@@ -48,13 +43,14 @@ settings remain editable; manual save exits managed-model mode.
 npm ci
 npm run extension:zip
 npm test
-node scripts/runtime-channel.mjs
+node scripts/runtime-channel.mjs --stage
 node scripts/export-runtime-source.mjs EMPTY_DIRECTORY
 ```
 
 Export selects source only for `jerry0012009/acu-tapnow`, excluding old history,
 real canvas data, old releases and trial keys. Build/test new ZIPs there, publish
-assets to the exact catalog URLs, then activate `runtime-channel.json` in main.
+only the staged assets in `runtime-release/` to the exact catalog URLs, then
+activate `runtime-channel.json` in main.
 Both editions have independent versions. For one-edition updates retain the
 other edition's verified catalog entry. Never replace existing release assets.
 
