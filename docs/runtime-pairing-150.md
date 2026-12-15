@@ -70,3 +70,26 @@ Legacy tests expecting a stored key and stale-success fallback were adapted to
 require a key-free receipt, refusal on account mismatch and explicit retry.
 No Windows registry or macOS registration, real login renewal, paid inference,
 live canvas, media processing or live team feedback was exercised here.
+
+## Review follow-up on 2026-12-15
+
+The original PR heads `fea14c0765233398ed9c8bd3b07266be48a8682e` (Runtime)
+and `69932431aa8d4ff9836683e0f8e96716225cb188` (Companion) reproduced all three
+reports. The same tests were repeated with the fixes. To include the new
+desktop cases, set `ACU_TAPNOW_VIDEO_SMOKE=1` and `ACU_TAPNOW_SLOW_SMOKE=1`
+on the `xvfb-run` command above. The video case downloads the pinned official
+tool into the isolated profile. No user media or live credentials are needed.
+
+| Review | Original observation | Retest |
+| --- | --- | --- |
+| Runtime 4935738564 | First video after direct pairing made zero preparation attempts and returned HTTP 400. | In Chrome, the first `/video-frames` request installed and reached the pinned 0.2.3 tool. A fragment in the synthetic URL triggered the tool's own rejection before downloading media. In a separate fresh directory, the Go test also ran that installed tool's synthetic MOV self-test and observed 12 frames including the late frame. |
+| Runtime 4935738590 | A raw 422,390-byte body with escaped characters and a request ID produced a 1,024,001-byte envelope and `invalid native reply`. | Actual loopback and stdio returned the entire body and header at 1,023,999 and 1,024,000 bytes. At 1,024,001 bytes the handler returned a size error, with an 85-byte error frame. |
+| Companion 4935737906 | A pending request and a never-answering capability check stayed pending after abort. | Both settled on abort. No listeners remained. A late failure did not affect the next request. With a 75-second memory fixture, the installed extension used the 48-second timeout and returned an isolated review in 48,739 ms. |
+
+Runtime's targeted command was `ACU_TAPNOW_VIDEO_SMOKE=1 go test -count=1
+-run 'TestTapnowManaged(Video|Serialized)' -v .`. Companion's was
+`node --import tsx --test test/runtime-native.test.ts`. The desktop run also
+repeated all rows above, including the old native host. Chrome's one-shot
+native messaging API cannot cancel work already sent to the host. Aborting
+ends the extension's wait and ignores any later result. No live TapNow media
+download or paid audio analysis was attempted.

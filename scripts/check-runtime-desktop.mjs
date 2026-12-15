@@ -102,11 +102,41 @@ async function review(user, label) {
   else assert.equal(result.ok,false);
   await page.screenshot({path:`${output}/${label}.png`});
 }
+async function checkManagedRequests() {
+  if (process.env.ACU_TAPNOW_VIDEO_SMOKE === "1") {
+    const tools = path.join(env.XDG_CONFIG_HOME, "ACURuntime/tools/video-mcp");
+    assert(!fs.existsSync(tools), "first request must start without a video tool");
+    const result = await page.evaluate(async () => {
+      const { runtimeConnection } = await chrome.storage.local.get("runtimeConnection");
+      const reply = await chrome.runtime.sendNativeMessage("com.acucompute.tapnow", {
+        version: chrome.runtime.getManifest().version, action: "request", grant: runtimeConnection.grant,
+        call: { path: "/video-frames", videoUrl: "https://files.tapnow.media/fixture.mov#isolated" }
+      });
+      return { ok: reply.ok, rejectedByTool: reply.result?.video?.error?.includes("视频来源") };
+    });
+    assert(result.ok && result.rejectedByTool && fs.existsSync(tools), "first video did not reach the pinned tool");
+    console.log("First video installed and reached the native tool without loading live media");
+  }
+  if (process.env.ACU_TAPNOW_SLOW_SMOKE === "1") {
+    const result = await page.evaluate(async () => {
+      const start = performance.now();
+      const reply = await chrome.runtime.sendMessage({ type: "tapnow:llm-review", clientRequestId: crypto.randomUUID(),
+        draft: { nodeId: "fixture", canvasId: "isolated", nodeType: "text", prompt: "isolated-slow-memory",
+          upstreamSummary: "", imageMaterials: [], videoMaterials: [], referenceBindings: [] } });
+      return { elapsed: Math.round(performance.now()-start), memory: reply.creativeMemory?.status, summary: reply.result?.summary };
+    });
+    console.log("Slow memory fallback", result);
+    assert.equal(result.memory, "unavailable");
+    assert.equal(result.summary, "isolated-account-1");
+    assert(result.elapsed >= 48000 && result.elapsed < 70000, "review waited for the 75 s late reply");
+  }
+}
 try {
   await start("A");
   await install("Default");
   await page.locator("#retry").click();
   await page.locator("#open-tapnow").waitFor();
+  await checkManagedRequests();
   await review(1,"fresh");
   assert.equal(await popup(),"success");
   await page.locator("#save").click();

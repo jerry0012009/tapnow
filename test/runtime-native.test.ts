@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
+import { videoTeam } from "../utils/visual-review";
+import { DEFAULT_SETTINGS } from "../utils/reviewer";
 import { connectRuntime, runtimeTransport } from "../utils/runtime-native";
 import { loadCompanionSettings } from "../utils/companion-settings";
 
@@ -97,4 +100,43 @@ test("managed review never forwards caller credentials, provider host or arbitra
   await fetchImpl("https://acu.best/v1/responses",{body:"{}",headers:{Authorization:"forbidden",Cookie:"forbidden"}});
   assert.equal(messages[0].call.path,"/responses");assert(!JSON.stringify(messages).includes("forbidden"));
   await assert.rejects(fetchImpl("https://example.com/v1/responses"));assert.equal(messages.length,1);
+});
+
+test("managed fetch stops waiting on abort and ignores late replies", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const base = "https://acu.best/v1";
+  let calls = 0;
+  const { fetchImpl } = runtimeTransport({ getManifest: () => ({ version: "0.1.36" }),
+    sendNativeMessage: async () => ++calls === 1 ? pending.promise : { ok: true, result: { status: 200, body: "next" } }
+  }, grant, base);
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const waiting = fetchImpl(`${base}/private-acu/creative-assist`, { signal });
+  const reason = new DOMException("deadline", "TimeoutError");
+  controller.abort(reason);
+  const outcome = await Promise.race([waiting.catch(error => error), new Promise(resolve => setImmediate(() => resolve("still waiting")))]);
+  assert.equal(outcome, reason);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  await assert.rejects(fetchImpl(`${base}/responses`, { signal }), error => error === reason);
+  assert.equal(calls, 1);
+  pending.reject(new Error("late native failure"));
+  const next = new AbortController();
+  assert.equal(await (await fetchImpl(`${base}/responses`, { signal: next.signal })).text(), "next");
+  assert.equal(getEventListeners(next.signal, "abort").length, 0);
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test("managed capability timeout falls back even if native messaging never answers", async t => {
+  const controller = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", () => controller.signal);
+  const { fetchImpl } = runtimeTransport({ getManifest: () => ({ version: "0.1.36" }),
+    sendNativeMessage: () => new Promise(() => {}) }, grant, "https://acu.best/v1");
+  let notice = "";
+  const check = videoTeam({ ...DEFAULT_SETTINGS, enabled:true, llmEnabled:true, llmBaseUrl:"https://acu.best/v1" }, grant,
+    reason => { notice = reason; }, true, fetchImpl);
+  assert.equal(timeout.mock.calls[0].arguments[0], 20_000);
+  controller.abort(new DOMException("deadline", "TimeoutError"));
+  assert.equal(await Promise.race([check, new Promise(resolve => setImmediate(() => resolve("still waiting")))]), null);
+  assert.match(notice, /核验超时/);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });

@@ -81,12 +81,25 @@ export function runtimeTransport(runtime: NativeAPI, grant: string, base: string
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
     if (!url.startsWith(`${base}/`)) throw new Error("Runtime 地址已改变，请点击连接。");
-    init?.signal?.throwIfAborted();
+    const signal = init?.signal;
+    signal?.throwIfAborted();
     const headers = new Headers(init?.headers);
-    const result = await request({ path: url.slice(base.length), body: init?.body ? JSON.parse(String(init.body)) : undefined,
-      requestId: headers.get("X-Client-Request-Id") || undefined, session: headers.get("session-id") || undefined });
-    init?.signal?.throwIfAborted();
-    return new Response(result.body || null, { status: result.status, headers: result.headers });
+    const call = { path: url.slice(base.length), body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      requestId: headers.get("X-Client-Request-Id") || undefined, session: headers.get("session-id") || undefined };
+    // sendNativeMessage has no cancellation handle. Stop waiting at the caller's
+    // deadline and leave the late reply attached only to this race.
+    let onAbort: (() => void) | undefined;
+    try {
+      const aborted = signal && new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      const result = await (aborted ? Promise.race([request(call), aborted]) : request(call));
+      signal?.throwIfAborted();
+      return new Response(result.body || null, { status: result.status, headers: result.headers });
+    } finally {
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+    }
   };
   const video = { getManifest: () => runtime.getManifest(), sendNativeMessage: async (_: string, message: any) =>
     (await request({ path: "/video-frames", videoUrl: message.url })).video };
