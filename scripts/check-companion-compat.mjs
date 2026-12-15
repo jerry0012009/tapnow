@@ -315,6 +315,7 @@ try {
   assert.ok(requests.every((r) => r.method === "GET"));
   assert.ok(!requests.some((r) => r.path.includes(project)));
   for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+    await page.bringToFront();
     await page.setViewportSize(viewport);
     await page.goto(`https://app.tapnow.ai/canvas/${a}?classic=1`);
     await host.waitFor();

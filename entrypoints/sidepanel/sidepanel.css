@@ -53,6 +53,7 @@ textarea:focus, input:focus, select:focus { border-color: var(--accent); box-sha
 .backup-list, .backup-item { min-width:0; }
 .button:disabled { opacity:.55; cursor:wait; }
 .backup-intro { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.backup-intro .button { flex-shrink: 0; white-space: nowrap; }
 .backup-intro h2 { margin-bottom: 4px; }
 .backup-intro p { max-width: 310px; color: var(--muted); font-size: 11px; }
 .backup-note { display: grid; gap: 2px; padding: 10px; margin: 13px 0; border: 1px solid #3f4058; border-radius: 8px; background: #1b2130; color: var(--muted); font-size: 11px; }
