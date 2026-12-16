@@ -1226,7 +1226,7 @@ export default defineContentScript({
         let { imageOverflow, outputOverflow } = draft;
         let chars = 0;
         for (const image of draft.imageMaterials) {
-          if (previewSequence !== undefined && previewSequence !== state.reviewSequence) return draft;
+          if (previewSequence !== undefined && previewSequence !== state.previewSequence) return draft;
           const captured = image.dataUrl ? { dataUrl: image.dataUrl, compression: image.compression,
             sourceUrl: image.captureSourceUrl } : await captureImage(image.url);
           const length = captured.dataUrl?.length || 0;
@@ -1683,7 +1683,7 @@ export default defineContentScript({
           state.settings.llmIncludeImages &&
           (draft.imageMaterials?.length || 0) > 0
         ) {
-          const preparedDraft = await prepareDraftImages(draft);
+          const preparedDraft = await prepareDraftImages(draft, sequence);
           if (
             sequence === state.previewSequence &&
             !panel.classList.contains("hidden")
