@@ -64,6 +64,11 @@ export async function connectRuntime(edition: "backup" | "companion", runtime: N
     : await send(runtime, { action: "connect" });
   if (typeof reply.grant !== "string" || !receipt.test(reply.grant)) throw new Error("接入回复无效，请更新 ACU Runtime。");
   const grant = reply.grant;
+  const settings = edition === "companion" ? parseRuntimeSettings(reply.settings) : undefined;
+  if (editModel && settings?.llmModel !== editModel) {
+    if (!reply.confirmed) await send(runtime, { action: "reject", grant, success: false }).catch(() => {});
+    throw new Error("ACU Runtime 未应用所选模型，现有连接仍保留。请更新 Runtime 后重试。");
+  }
   if (automatic) {
     // A restore is confirmation of this receipt only, never a new pairing.
     const latest = await storage.get(["runtimeConnection", "runtimePendingReceipt", "apiKey"]);
@@ -83,7 +88,6 @@ export async function connectRuntime(edition: "backup" | "companion", runtime: N
   try {
     if (reply.config != null || reply.apiKey != null) throw new Error();
     const runtimePendingReceipt = { grant, version };
-    const settings = edition === "companion" ? parseRuntimeSettings(reply.settings) : undefined;
     await storage.set(edition === "companion" ? {
       apiKey: "", companionTrialDefaultsVersion: 1, runtimePendingReceipt,
       runtimeConnection: { managed: true, settings, version, grant }

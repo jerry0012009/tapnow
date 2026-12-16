@@ -27,6 +27,9 @@ try {
           sendNativeMessage: async (_host, message) => {
             if (globalThis.uiFixture.native === "error") throw Error("ACU Runtime 暂未授权");
             if (["ack", "commit"].includes(message.action)) return { ok: true };
+            if (globalThis.uiFixture.native === "ignore-model" && message.action === "pair") {
+              return { ok: true, grant: "b".repeat(64), settings: { llmBaseUrl: "https://acu.best/v1", llmProtocol: "responses", llmModel: "gpt-6.1-sol" } };
+            }
             return { ok: true, grant: "a".repeat(64), ...(edition === "companion" ? { settings: { llmBaseUrl: "https://acu.best/v1", llmProtocol: "responses", llmModel: "gpt-6.1-sol" } } : {}) };
           },
           sendMessage: async message => {
@@ -122,6 +125,16 @@ try {
     await page.getByRole("button", { name: "连接 ACU Runtime", exact: true }).click();
     await page.getByText(/^已连接。/).waitFor();
     assert.equal(await page.locator("#runtime-status").getAttribute("data-state"), "success");
+    if (edition === "companion") {
+      await page.getByRole("tab", { name: "API 配置", exact: true }).click();
+      await page.getByLabel("模型", { exact: true }).fill("gpt-6.3-astra");
+      await page.evaluate(() => { globalThis.uiFixture.native = "ignore-model"; });
+      await page.getByRole("button", { name: "保存设置", exact: true }).click();
+      await page.getByText("ACU Runtime 未应用所选模型，现有连接仍保留。请更新 Runtime 后重试。", { exact: true }).waitFor();
+      assert.equal(await page.locator("#status").getAttribute("data-state"), "error");
+      assert.equal(await page.evaluate(() => globalThis.uiFixture.local.runtimeConnection.settings.llmModel), "gpt-6.1-sol");
+      assert.equal(await page.evaluate(() => globalThis.uiFixture.local.runtimeDesiredModel), undefined);
+    }
     await page.evaluate(() => { document.querySelector(".popup-content").scrollTop = 0; });
     await page.screenshot({ path: path.join(output, `${edition}-connected.png`), fullPage: true });
     await page.goto("https://acu-ui.test/connect.html");
@@ -189,16 +202,27 @@ try {
     const listeners = [];
     globalThis.recallFixture = "ready";
     globalThis.chrome = {
-      runtime: { id: "fixture", onInstalled: { addListener() {} }, onMessage: { addListener: listener => listeners.push(listener) }, sendMessage: message => new Promise(resolve => {
+      runtime: { id: "fixture", onInstalled: { addListener() {} }, onMessage: { addListener: listener => listeners.push(listener) }, sendMessage: message => {
+        if (message.type === "tapnow:llm-review") return Promise.resolve({ ok: true,
+          result: { decision: "allow", summary: "已结合当前输入审阅", issues: [], suggestions: [] },
+          creativeMemory: globalThis.recallFixture === "ready"
+            ? { status: "ready", supplement: "保留品牌辨识度", references: ["材质表现", "品牌辨识", "灯光经验", "构图偏好", "交付习惯"].map((name, index) => ({ id: String(index), name, quote: `真实来源原文 ${index + 1}`, application: `本次应用原因 ${index + 1}`, scope: "personal" })) }
+            : { status: "no_match", supplement: "", references: [] } });
+        return new Promise(resolve => {
         for (const listener of listeners) if (listener(message, {}, resolve)) return;
         resolve({ ok: false });
-      }) },
+      });
+      } },
       storage: Object.fromEntries([["sync", sync], ["local", local]].map(([key, values]) => [key, {
         get: async defaults => ({ ...defaults, ...values }), set: async value => Object.assign(values, value), remove: async key => { delete values[key]; }
       }]))
     };
     const nativeFetch = globalThis.fetch;
     globalThis.fetch = async (url, options) => {
+      if (String(url).endsWith("/private-acu/tapnow-capabilities")) {
+        return new Response(JSON.stringify({ version: 1, team: "GYZ", canWrite: true, model: "gpt-6.3-astra", effort: "high" }),
+          { headers: { "Content-Type": "application/json" } });
+      }
       if (!String(url).startsWith("https://acu.best/v1/")) return nativeFetch(url, options);
       if (String(url).endsWith("/creative-assist")) return new Response(JSON.stringify(globalThis.recallFixture === "ready"
         ? { status: "ready", supplement: "保留品牌辨识度", references: ["材质表现", "品牌辨识", "灯光经验", "构图偏好", "交付习惯", "第六条不展示"].map((name, index) => ({ id: String(index), name, quote: `真实来源原文 ${index + 1}`, application: `本次应用原因 ${index + 1}`, scope: "personal" })) }
@@ -227,11 +251,14 @@ try {
   await host.locator(".meta").waitFor();
   assert.equal(await host.locator(".panel").evaluate(node => getComputedStyle(node).backgroundColor), "rgb(17, 18, 20)");
   await host.locator(".detect").click();
-  await panelPage.waitForFunction(() => !document.querySelector("#tapnow-companion-host").shadowRoot.querySelector(".detect").disabled);
-  await host.locator(".memory-evidence summary").waitFor();
-  assert.equal(await host.locator(".memory-evidence").getAttribute("open"), null);
-  await host.locator(".memory-evidence summary").click();
-  assert.deepEqual(await host.locator(".memory-evidence li strong").allTextContents(), ["材质表现", "品牌辨识", "灯光经验", "构图偏好", "交付习惯"]);
+  let task = host.locator(".review-task:not([hidden])");
+  await task.locator(".llm").waitFor();
+  const memoryCount = await task.locator(".memory-evidence").count();
+  assert.equal(memoryCount, 1, `team recall evidence missing: ${await task.innerText()} · ${await task.locator(".debug pre").allTextContents()}`);
+  await task.locator(".memory-evidence summary").waitFor();
+  assert.equal(await task.locator(".memory-evidence").getAttribute("open"), null);
+  await task.locator(".memory-evidence summary").click();
+  assert.deepEqual(await task.locator(".memory-evidence li strong").allTextContents(), ["材质表现", "品牌辨识", "灯光经验", "构图偏好", "交付习惯"]);
   assert.equal(await host.getByText("第六条不展示", { exact: true }).count(), 0);
   for (const width of [1440, 920, 390]) {
     await panelPage.setViewportSize({ width, height: 960 });
@@ -242,9 +269,10 @@ try {
   }
   await panelPage.evaluate(() => { globalThis.recallFixture = "no_match"; });
   await host.locator(".detect").click();
-  await panelPage.waitForFunction(() => !document.querySelector("#tapnow-companion-host").shadowRoot.querySelector(".detect").disabled);
-  assert.equal(await host.locator(".memory-evidence").count(), 0, "no-match recall stays out of normal UI");
-  const recallDebug = JSON.parse(await host.locator(".debug pre").textContent());
+  await host.locator(".review-tabs button").last().getByText("已完成").waitFor();
+  task = host.locator(".review-task:not([hidden])");
+  assert.equal(await task.locator(".memory-evidence").count(), 0, "no-match recall stays out of normal UI");
+  const recallDebug = JSON.parse(await task.locator(".debug pre").textContent());
   assert.equal(recallDebug.creativeMemory.status, "no_match", JSON.stringify(recallDebug));
   await host.getByRole("button", { name: "关闭", exact: true }).first().click();
   assert.equal(await host.locator(".panel").isVisible(), false);

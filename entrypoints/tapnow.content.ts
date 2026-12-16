@@ -292,7 +292,8 @@ export default defineContentScript({
         const active = state.activeTaskId;
         showTask(id);
         renderNow();
-        if (active !== null && active !== id) showTask(active);
+        if (active === null) showPreview();
+        else if (active !== id) showTask(active);
       }
       const close = shadow.querySelector<HTMLButtonElement>(".close")!;
       const closeAction = shadow.querySelector<HTMLButtonElement>(".close-action")!;

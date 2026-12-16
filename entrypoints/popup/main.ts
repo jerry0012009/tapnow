@@ -157,16 +157,16 @@ $("save").addEventListener("click", async () => {
       await browser.storage.sync.set(managed ? syncSettings : next);
       if (apiKey) await browser.storage.local.set({ runtimeConnection: null, runtimePendingReceipt: null, apiKey });
       else if (managed && llmModel !== local.runtimeConnection.settings?.llmModel) {
-        await browser.storage.local.set({ runtimeDesiredModel: llmModel });
         await connectRuntime("companion", browser.runtime, browser.storage.local, true, undefined, llmModel);
       }
     });
     if (apiKey) $<HTMLInputElement>("apiKey").value = "";
     $("status").dataset.state = "success";
     $("status").textContent = "已保存。刷新 TapNow 页面后生效。";
-  } catch {
+  } catch (error) {
     $("status").dataset.state = "error";
-    $("status").textContent = "设置未完整保存，请重试。";
+    const detail = error instanceof Error ? error.message : "";
+    $("status").textContent = detail.includes("未应用所选模型") ? detail : "设置未完整保存，请重试。";
   } finally { saveButton.disabled = false; }
 });
 bindRuntimePopup($<HTMLButtonElement>("runtime-connect"), $("runtime-status"), "companion", browser.runtime, browser.storage.local, async () => {

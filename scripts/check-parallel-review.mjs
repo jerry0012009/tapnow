@@ -31,7 +31,9 @@ const review = await runReview({ nodeType: "text", nodeId: "review-a", nodeText:
     });
     await page.locator(".panel").waitFor({ state: "hidden" });
     await page.locator(".launcher").click();
-    await page.locator(".prompt").getByText("节点 B 的新目标").waitFor();
+    const preview = page.locator(".body:not([hidden])");
+    await preview.locator(".prompt").getByText("节点 B 的新目标").waitFor();
+    assert.equal(await page.locator(".detect").isDisabled(), false, "B preview remains actionable while A completes");
     await page.locator(".detect").click();
     await page.locator(".review-tabs button").nth(1).waitFor();
     await page.locator(".review-task:not([hidden]) .llm").getByText("节点 B 完成").waitFor();

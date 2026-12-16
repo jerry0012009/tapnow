@@ -58,8 +58,9 @@ const large = await runReview({ ...options, image: Buffer.concat([red], 6_250_00
     return answer;
   },
   afterReview: async ({ page }) => {
-    const debug = JSON.parse(await page.locator(".debug pre").textContent());
-    assert.doesNotMatch(await page.locator(".llm .label").innerText(), /gpt-|Astra|high/);
+    const task = page.locator(".review-task:not([hidden])");
+    const debug = JSON.parse(await task.locator(".debug pre").textContent());
+    assert.doesNotMatch(await task.locator(".llm .label").innerText(), /gpt-|Astra|high/);
     assert.deepEqual(debug.images.map(i => i.sentDimensions), [[1200, 800], [1200, 800]]);
     assert.deepEqual(debug.images.map(i => i.compression.originalBytes), [6250000, 6250000]);
   }
@@ -104,11 +105,11 @@ for (const scenario of ["upgrade", "switched", "recall", "disconnect", "change-k
       const observed = await worker.evaluate(async () => ({ calls: self.calls, summary: self.summary, saved: await chrome.storage.local.get(null) }));
       assert.equal(observed.calls[0], "restore");
       assert.equal(observed.saved.apiKey, "");
-      assert.equal(observed.saved.runtimeConnection.version, "0.1.39");
+      assert.equal(observed.saved.runtimeConnection.version, "0.1.40");
       assert.equal(observed.calls.includes("pair"), false);
       assert.equal(observed.calls.filter(call => call === "/responses").length, ["switched", "change-key"].includes(scenario) ? 0 : 1);
       if (["upgrade", "recall"].includes(scenario)) assert.deepEqual(observed.summary, [model, "high", "prompt_v1", 3]);
-      if (scenario === "recall") assert.match(await page.locator(".body").innerText(), /未使用 GYZ 团队经验/);
+      if (scenario === "recall") assert.match(await page.locator(".review-task:not([hidden])").innerText(), /未使用 GYZ 团队经验/);
     }
   });
   if (["switched", "change-key"].includes(scenario)) assert.match(result.summary, /账号/);

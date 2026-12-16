@@ -163,6 +163,25 @@ test("saving a model preference explicitly updates the existing Runtime binding"
   assert.equal(local.data.runtimeConnection.grant, updatedGrant);
 });
 
+test("model selection is not committed when an older Runtime ignores the requested model", async () => {
+  const local = storage();
+  local.data.runtimeConnection = { managed: true, grant, version: "0.1.40", settings: config().settings };
+  const actions: any[] = [];
+  await assert.rejects(() => connectRuntime("companion", {
+    getManifest: () => ({ version: "0.1.40" }),
+    sendNativeMessage: async (_host, message: any) => {
+      actions.push(message);
+      if (message.action === "pair") return { ok: true, grant: "b".repeat(64), settings: config().settings };
+      assert.equal(message.action, "reject");
+      return { ok: true };
+    }
+  }, local, true, undefined, "gpt-6.3-astra"), /未应用所选模型/);
+  assert.deepEqual(actions.map(message => message.action), ["pair", "reject"]);
+  assert.equal(local.data.runtimeConnection.grant, grant);
+  assert.equal(local.data.runtimeConnection.settings.llmModel, "acu-auto");
+  assert.equal(local.data.runtimePendingReceipt, undefined);
+});
+
 test("managed review never forwards caller credentials, provider host or arbitrary headers",async()=>{
   const messages:any[]=[];
   const {fetchImpl}=runtimeTransport({getManifest:()=>({version:"0.1.36"}),sendNativeMessage:async(_,msg)=>{
