@@ -1,5 +1,6 @@
 import { DEFAULT_SETTINGS, normalizeSettings, type ReviewSettings } from "./reviewer";
 import { parseRuntimeSettings } from "./runtime-config";
+import { connectionId } from "./runtime-native";
 
 declare const __TAPNOW_TRIAL_API_KEY__: string;
 
@@ -22,7 +23,7 @@ interface SettingsStorage {
 export async function loadCompanionSettings(
   storage: SettingsStorage,
   trialKey = bundledTrialKey
-): Promise<{ settings: ReviewSettings; apiKey: string; runtimeGrant?: string }> {
+): Promise<{ settings: ReviewSettings; apiKey: string; runtimeGrant?: string; storedGrant?: string; bindingId: string }> {
   const [saved, local] = await Promise.all([
     storage.sync.get({ ...DEFAULT_SETTINGS }),
     storage.local.get({ apiKey: "", companionTrialDefaultsVersion: 0, runtimeConnection: null, runtimePendingReceipt: null })
@@ -43,13 +44,15 @@ export async function loadCompanionSettings(
     });
   }
   const managed = local.runtimeConnection as { settings?: unknown; managed?: boolean; grant?: string } | null;
+  const storedGrant = managed?.grant || (local.runtimePendingReceipt as { grant?: string } | null)?.grant;
+  const bindingId = await connectionId(local);
   if (managed) {
     // Keep the popup usable even when an old profile has a damaged receipt.
     try {
       const settings = normalizeSettings({ ...saved, ...parseRuntimeSettings(managed.settings) });
       const runtimeGrant = managed.managed && !local.runtimePendingReceipt && managed.grant && /^[a-f0-9]{64}$/.test(managed.grant) ? managed.grant : undefined;
-      return { settings, apiKey: "", runtimeGrant };
-    } catch { return { settings: normalizeSettings(saved), apiKey: "" }; }
+      return { settings, apiKey: "", runtimeGrant, storedGrant, bindingId };
+    } catch { return { settings: normalizeSettings(saved), apiKey: "", storedGrant, bindingId }; }
   }
-  return { settings: normalizeSettings(saved), apiKey: String(local.apiKey || "") };
+  return { settings: normalizeSettings(saved), apiKey: String(local.apiKey || ""), storedGrant, bindingId };
 }

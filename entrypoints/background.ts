@@ -81,6 +81,9 @@ export default defineBackground(() => {
     const startedAt = Date.now();
     let draft: ReviewDraft = message.draft;
     let configuration = await loadCompanionSettings(browser.storage);
+    if (message.bindingId && configuration.bindingId !== message.bindingId) {
+      return { ok: false, skipped: true, error: "账号已变化，请重新检测。" };
+    }
     const outputOnly = hasFocusedOutput(draft) && !draft.prompt?.trim();
     const needsVideoFrame = outputOnly && draft.videoMaterials?.[0]?.role === "focused-video-output-unbound";
     const frameBudgetError = { ok: false, skipped: true, error: "图片数量或大小已占满发送预算，当前视频帧无法发送。请减少参考图或缩小图片后重试。" };
@@ -92,11 +95,14 @@ export default defineBackground(() => {
       if (needsVideoFrame && !videoFrameFits(draft)) return frameBudgetError;
       if (!configuration.apiKey) {
         try {
+          const { storedGrant, bindingId } = configuration;
           configuration = await navigator.locks.request("acu-runtime-connection", async () => {
-            const latest = await loadCompanionSettings(browser.storage);
-            if (latest.apiKey) throw new Error("账号已变化，请重新检测。");
-            await connectRuntime("companion", browser.runtime, browser.storage.local, false);
-            return loadCompanionSettings(browser.storage);
+            const confirmed = await connectRuntime("companion", browser.runtime, browser.storage.local, false, bindingId);
+            const restored = await loadCompanionSettings(browser.storage);
+            if (!restored.runtimeGrant || restored.runtimeGrant !== confirmed || (storedGrant && restored.runtimeGrant !== storedGrant)) {
+              throw new Error("账号或连接已变化，请重新检测。");
+            }
+            return restored;
           });
         } catch (error) {
           return { ok: false, skipped: true, error: error instanceof Error ? error.message : "请在 Runtime 中重新连接。" };
@@ -106,16 +112,31 @@ export default defineBackground(() => {
     const { settings, apiKey: manualKey, runtimeGrant } = configuration;
     const connectedAt = Date.now();
     const transport = runtimeGrant ? runtimeTransport(browser.runtime, runtimeGrant, settings.llmBaseUrl) : undefined;
-    const fetchImpl = transport?.fetchImpl ?? fetch;
     // Managed requests only use this value for local review identity. The
     // transport accepts a fixed set of fields and drops Authorization.
     const apiKey = runtimeGrant || manualKey;
     const verifyAccount = async () => {
       const latest = await loadCompanionSettings(browser.storage);
-      if (latest.runtimeGrant !== runtimeGrant || latest.apiKey !== manualKey || JSON.stringify(latest.settings) !== JSON.stringify(settings)) {
-        throw new Error("审阅配置或账号已变化，请重新审阅。");
+      if (latest.bindingId !== configuration.bindingId || JSON.stringify(latest.settings) !== JSON.stringify(settings)) {
+        throw new RuntimeConnectionError("审阅配置或账号已变化，请重新审阅。");
       }
     };
+    const dispatchPinned = async <T>(start: () => Promise<T>): Promise<T> => {
+      const pending = await navigator.locks.request("acu-runtime-connection", async () => {
+        await verifyAccount();
+        return { result: start() };
+      });
+      const result = await pending.result;
+      await verifyAccount();
+      return result;
+    };
+    // Hold the shared connection lock only through native dispatch. Recheck
+    // after slow replies so a newly selected account never receives old work.
+    const fetchImpl: typeof fetch = (input, init) => dispatchPinned(() => (transport?.fetchImpl ?? fetch)(input, init));
+    const videoRuntime = transport ? {
+      getManifest: () => browser.runtime.getManifest(),
+      sendNativeMessage: (host: string, body: unknown) => dispatchPinned(() => transport.video.sendNativeMessage(host, body))
+    } : browser.runtime;
     const verifyCurrent = async () => {
       if (!sender.tab?.id || !tapnowOrigin(sender.url) || !message.clientRequestId) throw new Error("无法核对当前选区，未提交。");
       await verifyAccount();
@@ -176,7 +197,8 @@ export default defineBackground(() => {
       if (draft.videoMaterials?.length && settings.llmIncludeImages) {
         // Do not start native video or audio work for references alone.
         if (outputOnly && !hasFocusedOutput(draft)) return missingOutput();
-        draft = await prepareVideoMaterials(draft, transport?.video ?? browser.runtime, {
+        await verifyAccount();
+        draft = await prepareVideoMaterials(draft, videoRuntime, {
           baseUrl: settings.llmBaseUrl, apiKey, model: "gemini-3.5-flash-lite"
         });
       }
@@ -258,7 +280,7 @@ export default defineBackground(() => {
       if (draft.videoMaterials?.length) result.suggestions.push(settings.llmIncludeImages
         ? "视频视觉评价仅依据已发送的采样画面；声音评价以各视频返回的音频证据为准，不包含精确口型或音画同步检测。"
         : "视频画面发送已关闭，本次没有进行视频视觉评价。");
-      return { ok: true, result: { ...result, teamReview: Boolean(team), astra, outputSent, timings }, reviewedImages, ticket, feedbackNotice, creativeMemory: draft.creativeMemory, videoEvidence: (draft.videoMaterials || []).map(({ frames, observations, ...video }) => ({
+      return { ok: true, bindingId: configuration.bindingId, result: { ...result, teamReview: Boolean(team), astra, outputSent, timings }, reviewedImages, ticket, feedbackNotice, creativeMemory: draft.creativeMemory, videoEvidence: (draft.videoMaterials || []).map(({ frames, observations, ...video }) => ({
         ...video, frameCount: frames?.length || 0,
         sampledTimestamps: (frames || []).map(frame => frame.timestamp)
       })) };
@@ -266,7 +288,7 @@ export default defineBackground(() => {
       return {
         ok: false,
         error: error instanceof Error ? error.message : String(error),
-        creativeMemory: draft.creativeMemory,
+        creativeMemory: error instanceof RuntimeConnectionError ? undefined : draft.creativeMemory,
         diagnostics:
           error instanceof LlmRequestError ? error.diagnostics : undefined
       };

@@ -9,6 +9,7 @@ import { companionRoute } from "../utils/tapnow-route";
 import { TAPNOW_MATCHES } from "../utils/tapnow-site";
 import { isVideoMaterial } from "../utils/video";
 import { loadCompanionSettings } from "../utils/companion-settings";
+import { reviewAdvice, splitReviewAdvice } from "../utils/review-advice";
 import {
   canvasRoot,
   canvasNodeFor,
@@ -58,6 +59,7 @@ import {
 } from "../utils/limits";
 
 interface LlmResponse {
+  bindingId?: string;
   reviewedImages?: ReviewDraft["imageMaterials"];
   ticket?: ReviewTicket;
   feedbackNotice?: string;
@@ -1207,10 +1209,16 @@ export default defineContentScript({
                 <strong>${escapeHtml(issue.title)}</strong>
                 <span>${escapeHtml(issue.detail)}</span>
               </div>`).join("");
-        const renderSuggestions = (items: string[]) => items.map(item => {
-          const parts = item.split(/(?:「可粘贴提示」|【可粘贴提示】|\n可粘贴提示)[：:]?\s*/);
-          return `<div class="suggestion">${escapeHtml(parts[0].trim())}${parts.length > 1
-            ? `<div class="label">可粘贴提示</div><div class="replacement">${escapeHtml(parts.slice(1).join("\n").trim())}</div>` : ""}</div>`;
+        const renderSuggestions = (items: string[]) => items.flatMap(splitReviewAdvice).map(item => {
+          const parsed = reviewAdvice(item, {
+            output: Boolean(advice?.outputSent), prompt: draft.prompt || "",
+            references: Boolean(draft.imageMaterials?.some(i => i.role === "upstream-reference" && selectedImageIds.has(i.materialId))),
+            resultIds: (draft.imageMaterials || []).filter(i => i.role === "focused-node-output" && i.materialId).map(i => i.materialId!)
+          });
+          if (!parsed) return `<div class="suggestion">${escapeHtml(item)}</div>`;
+          return `<div class="suggestion" data-input="${parsed.input}">${escapeHtml(parsed.finding)}${parsed.next ? `<div class="next-input">「下一步」${escapeHtml(parsed.next)}</div>` : ""}${parsed.paste
+            ? `<div class="label">可粘贴提示</div><div class="replacement">${escapeHtml(parsed.paste)}</div>`
+            : `<div class="notice">提示与下一步输入不符，未提供可粘贴内容。</div>`}</div>`;
         }).join("");
         if (/账号|登录|Key|配对|连接已改变|重新加载/i.test(llmError)) previousReview = null;
         const previous = !llm && previousReview?.identity === draftIdentity(draft) ? previousReview.result : null;
@@ -1505,7 +1513,8 @@ export default defineContentScript({
       async function sendLlmReview(
         draft: ReviewDraft,
         clientRequestId: string,
-        sequence: number
+        sequence: number,
+        bindingId: string
       ): Promise<LlmResponse> {
         const timeoutMs = IMAGE_REVIEW_TIMEOUT_MS;
         const progress = (message: any) => {
@@ -1519,7 +1528,7 @@ export default defineContentScript({
           return await Promise.race([
             sendBoundMessage(draft, sequence, {
               type: "tapnow:llm-review",
-              clientRequestId
+              clientRequestId, bindingId
             }) as Promise<LlmResponse>,
             new Promise<LlmResponse>((_, reject) => {
               timer = setTimeout(
@@ -1620,6 +1629,7 @@ export default defineContentScript({
         const sequence = ++state.reviewSequence;
         const canvas = companionRoute(location.href).canvasId;
         const prepareImages = state.settings.llmIncludeImages;
+        const { bindingId } = await loadCompanionSettings(browser.storage);
         const baseDraft = await getDraft();
         const draft = prepareImages
           ? await prepareDraftImages(baseDraft)
@@ -1667,7 +1677,7 @@ export default defineContentScript({
         };
         state.pendingTimer = setInterval(refreshPendingState, 1_000);
         try {
-          const response = await sendLlmReview(draft, clientRequestId, sequence);
+          const response = await sendLlmReview(draft, clientRequestId, sequence, bindingId);
           if (sequence !== state.reviewSequence) return;
           if (response?.reviewedImages) draft.imageMaterials = response.reviewedImages;
           if (response?.creativeMemory) draft.creativeMemory = parseCreativeMemory(response.creativeMemory);
@@ -1687,6 +1697,9 @@ export default defineContentScript({
           }
           if (sequence !== state.reviewSequence) return;
           const current = await currentDraft(draft);
+          if (response?.bindingId && response.bindingId !== (await loadCompanionSettings(browser.storage)).bindingId) {
+            throw new Error("账号已变化，请重新检测。");
+          }
           if (!matchesSelection(draft) || draftIdentity(current) !== draftIdentity(draft)) {
             if (sequence === state.reviewSequence) render(current, reviewDraft(current, state.settings), null, "输入或素材已变化，请重新审阅。", false);
             return;

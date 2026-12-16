@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { videoTeam } from "../utils/visual-review";
 import { DEFAULT_SETTINGS } from "../utils/reviewer";
-import { connectRuntime, runtimeTransport } from "../utils/runtime-native";
+import { connectRuntime, connectionId, runtimeTransport } from "../utils/runtime-native";
 import { loadCompanionSettings } from "../utils/companion-settings";
 
 const grant = "a".repeat(64);
@@ -55,6 +55,54 @@ test("another connection page can confirm only existing valid local configuratio
   await connectRuntime("companion",runtime,local);
   delete local.data.runtimeConnection.settings;
   await assert.rejects(()=>connectRuntime("companion",runtime,local));
+});
+
+test("automatic upgrade restore rejects a new grant from another account waiting on the old Runtime",async()=>{
+  const local=storage();
+  local.data.runtimeConnection={version:"0.1.38",settings:config().settings,grant,managed:true};
+  let writes=0;
+  const actions:string[]=[];
+  const set=local.set;
+  local.set=async value=>{writes++;await set(value);};
+  const runtime={getManifest:()=>({version:"0.1.39"}),sendNativeMessage:async(_host:string,msg:any)=>{
+    actions.push(msg.action);assert.equal(msg.grant,grant);return {ok:true,grant:"b".repeat(64),settings:config().settings};
+  }};
+  const expected = await connectionId(local.data);
+  await assert.rejects(()=>connectRuntime("companion",runtime,local,false,expected),/账号或连接已改变/);
+  assert.equal(writes,0);assert.deepEqual(actions,["restore"]);assert.equal(local.data.runtimeConnection.grant,grant);
+  assert.equal(local.data.runtimeConnection.version,"0.1.38");assert.equal(local.data.runtimePendingReceipt,undefined);
+});
+
+test("binding changed while automatic restore is pending causes zero writes and rejects its late reply",async()=>{
+  const local=storage();local.data.runtimeConnection={version:"0.1.38",settings:config().settings,grant,managed:true};
+  const expected=await connectionId(local.data);let release!:(value:any)=>void,writes=0;
+  const set=local.set;local.set=async value=>{writes++;await set(value);};
+  const pending=new Promise(resolve=>{release=resolve;});
+  const started=Promise.withResolvers<void>();
+  const running=connectRuntime("companion",{getManifest:()=>({version:"0.1.39"}),sendNativeMessage:async()=>{started.resolve();return pending;}},local,false,expected);
+  await started.promise;
+  local.data.apiKey="manual-B";local.data.runtimeConnection=null;
+  release({ok:true,confirmed:true,grant,settings:config().settings});
+  await assert.rejects(()=>running,/账号或连接已改变/);
+  assert.equal(writes,0);assert.equal(local.data.apiKey,"manual-B");
+});
+
+test("automatic restore refuses an absent or pending prior receipt without contacting Runtime",async()=>{
+  for(const saved of [{},{runtimePendingReceipt:{grant,version:"0.1.38"}}]){
+    const local=storage();Object.assign(local.data,saved);let calls=0;
+    await assert.rejects(()=>connectRuntime("companion",{getManifest:()=>({version:"0.1.39"}),sendNativeMessage:async()=>{calls++;return {ok:true,grant,settings:config().settings};}},local,false),/没有可自动恢复/);
+    assert.equal(calls,0);assert.deepEqual(local.data,{teamRule:"preserve",...saved});
+  }
+});
+
+test("same-account automatic restore preserves the grant and updates only its local version",async()=>{
+  const local=storage();local.data.runtimeConnection={version:"0.1.38",settings:config().settings,grant,managed:true};
+  const actions:string[]=[];
+  const accepted=await connectRuntime("companion",{getManifest:()=>({version:"0.1.39"}),sendNativeMessage:async(_host:string,msg:any)=>{
+    actions.push(msg.action);return {ok:true,confirmed:true,grant,settings:config().settings};
+  }},local,false);
+  assert.equal(accepted,grant);assert.deepEqual(actions,["restore"]);assert.equal(local.data.runtimeConnection.grant,grant);
+  assert.equal(local.data.runtimeConnection.version,"0.1.39");assert.equal(local.data.apiKey,undefined);
 });
 
 test("Chrome storage may reorder JSON keys without changing the saved configuration",async()=>{

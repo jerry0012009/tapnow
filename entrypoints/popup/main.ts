@@ -150,8 +150,10 @@ $("save").addEventListener("click", async () => {
       forbiddenTerms: ($("forbiddenTerms") as HTMLTextAreaElement).value.split(/[,，\n]/)
     });
     const apiKey = ($("apiKey") as HTMLInputElement).value.trim();
-    await browser.storage.sync.set(next);
-    if (apiKey) await browser.storage.local.set({ runtimeConnection: null, runtimePendingReceipt: null, apiKey });
+    await navigator.locks.request("acu-runtime-connection", async () => {
+      await browser.storage.sync.set(next);
+      if (apiKey) await browser.storage.local.set({ runtimeConnection: null, runtimePendingReceipt: null, apiKey });
+    });
     if (apiKey) $<HTMLInputElement>("apiKey").value = "";
     $("status").dataset.state = "success";
     $("status").textContent = "已保存。刷新 TapNow 页面后生效。";
@@ -199,11 +201,13 @@ $("runtime-import").addEventListener("click", async () => {
   $<HTMLButtonElement>("save").disabled = true;
   $<HTMLButtonElement>("runtime-import").disabled = true;
   try {
-    await browser.storage.local.set({ apiKey: config.apiKey, companionTrialDefaultsVersion: 1, runtimeConnection: null, runtimePendingReceipt: null });
-    await browser.storage.sync.set({
-      ...config.settings,
-      llmEnabled: true,
-      llmIncludeImages: $<HTMLInputElement>("llmIncludeImages").checked
+    await navigator.locks.request("acu-runtime-connection", async () => {
+      await browser.storage.local.set({ apiKey: config.apiKey, companionTrialDefaultsVersion: 1, runtimeConnection: null, runtimePendingReceipt: null });
+      await browser.storage.sync.set({
+        ...config.settings,
+        llmEnabled: true,
+        llmIncludeImages: $<HTMLInputElement>("llmIncludeImages").checked
+      });
     });
     for (const id of ["llmBaseUrl", "llmModel", "llmProtocol"] as const) {
       $<HTMLInputElement | HTMLSelectElement>(id).value = config.settings[id];
