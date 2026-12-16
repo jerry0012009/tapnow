@@ -21,6 +21,11 @@
 .prompt { max-height: 160px; overflow: auto; }
 .context { max-height: 120px; overflow: auto; color: var(--acu-secondary); }
 .materials { color: var(--acu-secondary); font-size: 12px; }
+.review-image { margin: 6px 6px 0 0; padding: 3px 8px; min-height: 28px; font-size: 12px; }
+.material-preview { max-width: 92vw; max-height: 92vh; padding: 12px; border: 1px solid var(--acu-line); border-radius: 8px; background: var(--acu-bg); color: var(--acu-text); pointer-events: auto; }
+.material-preview::backdrop { background: #000b; }
+.material-preview form { margin-bottom: 8px; text-align: right; }
+.material-preview img { display: block; max-width: 88vw; max-height: 80vh; object-fit: contain; }
 .issue { border-left: 2px solid var(--acu-accent); background: var(--acu-accent-soft); padding: 12px; margin: 10px 0; border-radius: 0 5px 5px 0; font-size: 12px; }
 .issue.block { border-left-color: var(--acu-danger); background: #302023; }
 .issue.allow { border-left-color: var(--acu-success); background: #1b2a26; }

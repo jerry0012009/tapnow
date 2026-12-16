@@ -10,8 +10,10 @@ import { IMAGE_REVIEW_TIMEOUT_MS, remainingTeamReviewMs } from "../utils/limits.
 
 test("team review shares the existing page budget and keeps a delivery margin", () => {
   assert.equal(IMAGE_REVIEW_TIMEOUT_MS, 675_000);
-  assert.equal(remainingTeamReviewMs(0, 190_000), 300_000);
-  assert.equal(remainingTeamReviewMs(0, 20_000 + 300_000 + 190_000), 155_000);
+  assert.equal(remainingTeamReviewMs(0, 190_000), 350_000);
+  assert.equal(remainingTeamReviewMs(0, 20_000 + 180_000 + 190_000), 275_000);
+  assert.equal(remainingTeamReviewMs(0, 664_000), 1_000);
+  assert.throws(() => remainingTeamReviewMs(0, 664_001), /超时/);
   assert.throws(() => remainingTeamReviewMs(0, 665_000), /超时/);
 });
 
@@ -42,7 +44,7 @@ async function fixture(t, version) {
   return { file, previous, stage, json };
 }
 
-for (const version of ["0.1.36", "0.1.37", "0.1.38", "0.1.39", "0.1.40"]) {
+for (const version of ["0.1.36", "0.1.37", "0.1.38", "0.1.39", "0.1.40", "0.1.41"]) {
   test(`${version} publishes only Companion and the catalog, with the verified previous Backup`, async t => {
     const { file, stage } = await fixture(t, version);
     const archive = `tapnow-companion-${version}-chrome.zip`;
@@ -85,12 +87,12 @@ async function checkDrift(t, version) {
 }
 
 test("normal dual releases keep both current ZIPs and exclude unrelated files", async t => {
-  const { file, stage } = await fixture(t, "0.1.41");
+  const { file, stage } = await fixture(t, "0.1.42");
   fs.writeFileSync(file("releases/unrelated-chrome.zip"), "old");
   stage();
   assert.deepEqual(fs.readdirSync(file("runtime-release")).sort(), ["runtime-channel.json",
-    "tapnow-backup-0.1.41-chrome.zip", "tapnow-companion-0.1.41-chrome.zip"]);
+    "tapnow-backup-0.1.42-chrome.zip", "tapnow-companion-0.1.42-chrome.zip"]);
   const { packages } = JSON.parse(fs.readFileSync(file("runtime-release/runtime-channel.json")));
-  assert.equal(packages.backup.version, "0.1.41");
-  assert.equal(packages.companion.version, "0.1.41");
+  assert.equal(packages.backup.version, "0.1.42");
+  assert.equal(packages.companion.version, "0.1.42");
 });

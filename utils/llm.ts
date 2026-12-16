@@ -20,6 +20,7 @@ import {
   MAX_REVIEW_UPSTREAM_CHARS,
   MAX_LLM_PROMPT_LENGTH,
   LLM_REQUEST_TIMEOUT_MS,
+  MODEL_REVIEW_TIMEOUT_MS,
   preparedImageStats,
   selectPreparedImages
 } from "./limits";
@@ -809,7 +810,7 @@ export async function reviewWithLlm(
       : `${baseUrl}/responses`;
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
-  const timeoutMs = Math.max(1_000, options.timeoutMs ?? LLM_REQUEST_TIMEOUT_MS);
+  const timeoutMs = Math.max(1_000, options.timeoutMs ?? MODEL_REVIEW_TIMEOUT_MS);
   let attempts = 0;
   let lastResponse: Response | null = null;
   let lastRaw = "";
@@ -1076,9 +1077,9 @@ export async function reviewWithLlm(
       ));
     }
     if (!response.ok) {
-      throw new Error(
-        `LLM 请求失败 HTTP ${response.status}，请检查设置后重试。`
-      );
+      const detail = response.status >= 500 ? "上游服务暂时未能完成审阅。"
+        : [400, 401, 403, 404].includes(response.status) ? "请核对审阅设置和账号权限。" : "";
+      throw new Error(`LLM 请求失败（HTTP ${response.status}）。${detail}`);
     }
 
     const text =

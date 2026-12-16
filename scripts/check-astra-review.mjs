@@ -102,10 +102,11 @@ for (const scenario of ["upgrade", "switched", "recall", "disconnect", "change-k
       };
     }, { scenario, team, review }),
     afterReview: async ({ worker, page }) => {
-      const observed = await worker.evaluate(async () => ({ calls: self.calls, summary: self.summary, saved: await chrome.storage.local.get(null) }));
+      const observed = await worker.evaluate(async () => ({ calls: self.calls, summary: self.summary,
+        version: chrome.runtime.getManifest().version, saved: await chrome.storage.local.get(null) }));
       assert.equal(observed.calls[0], "restore");
       assert.equal(observed.saved.apiKey, "");
-      assert.equal(observed.saved.runtimeConnection.version, "0.1.40");
+      assert.equal(observed.saved.runtimeConnection.version, observed.version);
       assert.equal(observed.calls.includes("pair"), false);
       assert.equal(observed.calls.filter(call => call === "/responses").length, ["switched", "change-key"].includes(scenario) ? 0 : 1);
       if (["upgrade", "recall"].includes(scenario)) assert.deepEqual(observed.summary, [model, "high", "prompt_v1", 3]);

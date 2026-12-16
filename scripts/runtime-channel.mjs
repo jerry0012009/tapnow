@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BlobReader, TextWriter, ZipReader } from "@zip.js/zip.js";
 
@@ -8,7 +9,7 @@ if (process.env.TAPNOW_TRIAL_KEY_FILE) throw new Error("Runtime channel must not
 const { name: packageName, version } = JSON.parse(readFileSync("package.json", "utf8"));
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid version");
 const identities = JSON.parse(readFileSync("extension-identities.json", "utf8"));
-const companionOnly = ["0.1.36", "0.1.37", "0.1.38", "0.1.39", "0.1.40"].includes(version);
+const companionOnly = ["0.1.36", "0.1.37", "0.1.38", "0.1.39", "0.1.40", "0.1.41"].includes(version);
 // The published Runtime ZIP differs from the same-version development build.
 const retainedBackup = {
   version: "0.1.35",
@@ -22,8 +23,8 @@ if (companionOnly) {
     const derived = [...hash.slice(0, 32)].map(c => String.fromCharCode(97 + parseInt(c, 16))).join("");
     if (identities[edition].id !== id || derived !== id) throw new Error("Unexpected Runtime extension identity");
   }
-  if (existsSync("runtime-channel.json")) {
-    const previous = JSON.parse(readFileSync("runtime-channel.json", "utf8"));
+  for (const catalog of ["runtime-channel.json", "runtime-release/runtime-channel.json"].filter(existsSync)) {
+    const previous = JSON.parse(readFileSync(catalog, "utf8"));
     if (previous.schema !== 1 || !isDeepStrictEqual(previous.packages?.backup, retainedBackup)) {
       throw new Error("Backup catalog differs from verified 0.1.35");
     }
@@ -48,10 +49,12 @@ for (const edition of companionOnly ? ["companion"] : ["companion", "backup"]) {
 }
 if (companionOnly) packages.backup = retainedBackup;
 const channel = JSON.stringify({ schema: 1, packages }, null, 2) + "\n";
-if (process.argv.includes("--stage")) {
-  mkdirSync("runtime-release"); // Refuse to mix stale archives into a new release.
+const stageArg = process.argv.indexOf("--stage");
+if (stageArg !== -1) {
+  const stageDir = process.argv[stageArg + 1] || "runtime-release";
+  mkdirSync(stageDir); // Refuse to mix stale archives into a new release.
   assets.set("runtime-channel.json", channel);
-  for (const [name, data] of assets) writeFileSync(`runtime-release/${name}`, data);
+  for (const [name, data] of assets) writeFileSync(path.join(stageDir, name), data);
 } else {
   writeFileSync("runtime-channel.json", channel);
 }
