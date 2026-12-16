@@ -1076,9 +1076,9 @@ export async function reviewWithLlm(
       ));
     }
     if (!response.ok) {
-      throw new Error(
-        `LLM 请求失败 HTTP ${response.status}，请检查设置后重试。`
-      );
+      const detail = response.status >= 500 ? "上游服务暂时未能完成审阅。"
+        : [400, 401, 403, 404].includes(response.status) ? "请核对审阅设置和账号权限。" : "";
+      throw new Error(`LLM 请求失败（HTTP ${response.status}）。${detail}`);
     }
 
     const text =

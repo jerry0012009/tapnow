@@ -79,6 +79,7 @@ export default defineBackground(() => {
     }
 
     const startedAt = Date.now();
+    const pageStartedAt = Number.isFinite(message.pageStartedAt) ? Math.min(startedAt, message.pageStartedAt) : startedAt;
     let draft: ReviewDraft = message.draft;
     let configuration = await loadCompanionSettings(browser.storage);
     if (message.bindingId && configuration.bindingId !== message.bindingId) {
@@ -255,7 +256,7 @@ export default defineBackground(() => {
       }, {
         clientRequestId: String(message.clientRequestId || ""), reviewId, fetchImpl, singleAttempt: true,
         learnPrompt: team?.canWrite === true && learnablePrompt(draft, settings.llmIncludeImages),
-        timeoutMs: team ? remainingTeamReviewMs(startedAt) : undefined,
+        timeoutMs: team ? remainingTeamReviewMs(pageStartedAt) : undefined,
         onReviewed(assistant, headers) {
           if (!team?.canWrite || !reviewId || !staticImages) return;
           const limit = feedbackLimit(draft, assistant);

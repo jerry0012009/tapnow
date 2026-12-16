@@ -127,12 +127,6 @@ const text = await runReview({ ...textNode,
     await page.locator(".launcher").click();
     await page.locator(".prompt").getByText("新节点的目标").waitFor();
     assert.doesNotMatch(await page.locator(".body:not([hidden])").innerText(), /固定机位与跟拍/);
-  },
-  afterReview: async ({ page }) => {
-    await page.locator(".review-tabs button").nth(1).waitFor();
-    await page.locator(".review-tabs button").first().getByText("已完成").waitFor();
-    await page.locator(".review-tabs button").nth(1).getByText("已完成").waitFor();
-    assert.match(await page.locator(".review-tabs").innerText(), /text-original[\s\S]*text-new/);
   } });
 assert.equal(text.requests.filter(call => call.body?.metadata?.acu_tapnow === "feedback_v1").length, 0);
 
@@ -183,6 +177,8 @@ const feedback = await runReview({ ...options, image,
     await page.locator(".panel").waitFor({ state: "hidden" });
     await page.locator(".launcher").click();
     await page.locator(".prompt").getByText("新节点的目标").waitFor();
+    await page.getByRole("tab").first().click();
+    await page.locator(".feedback [role=status]").getByText("反馈已提交评估", { exact: false }).waitFor();
     assert(requests.some(request => request.method === "POST" && request.body?.metadata?.acu_tapnow === "feedback_v1"),
       `feedback already submitted from its review remains bound after navigation: ${JSON.stringify(requests.map(r => [r.method,r.path,r.body?.metadata?.acu_tapnow]))}`);
   } });
@@ -215,13 +211,16 @@ const changing = await runReview({ ...options, nodeType: "text", nodeId: "text-o
     await page.locator(".review-tabs button").nth(1).waitFor();
     await page.locator(".review-tabs button").first().getByText("已完成").waitFor();
     await page.locator(".review-tabs button").nth(1).getByText("已完成").waitFor();
-    assert.match(await page.locator(".review-tabs").innerText(), /text-original[\s\S]*text-new/);
+    for (const [index, nodeId] of ["text-original", "text-new"].entries()) {
+      await page.getByRole("tab").nth(index).click();
+      await page.locator(".review-task:not([hidden]) .meta").getByText("节点：" + nodeId, { exact: false }).waitFor();
+    }
   } });
 const finals = changing.requests.filter(call => call.path.endsWith("responses"));
 assert.equal(finals.length, 2);
 const reviewedNodes = finals.map(final => JSON.parse(final.body.input[0].content[0].text));
 assert.deepEqual(new Set(reviewedNodes.map(review => review.node_id)), new Set(["text-original", "text-new"]));
-assert.deepEqual(reviewedNodes.map(review => review.prompt).sort(), ["另一个阶段的检测目标", prompt].sort());
+assert.deepEqual(reviewedNodes.map(review => review.prompt).sort(), ["新节点的目标", prompt].sort());
 assert(finals.every(final => final.body.metadata.acu_tapnow_learn === "prompt_v1"));
 
 let releaseFirst;
@@ -254,7 +253,7 @@ const parallel = await runReview({ ...textNode,
     await page.locator(".detect").click();
     await page.locator(".review-tabs button").nth(1).waitFor();
     await page.locator(".review-task:not([hidden]) .llm .context").getByText("新节点独立审阅完成").waitFor();
-    assert.match(await page.locator(".review-tabs").innerText(), /检查中/);
+    assert.match(await page.getByRole("tab").first().innerText(), /检查中|正在生成审阅建议/);
   },
   afterReview: async ({ page }) => {
     assert.equal(await page.locator(".review-tabs button").count(), 2);

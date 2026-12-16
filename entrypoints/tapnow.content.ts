@@ -75,6 +75,7 @@ interface LlmResponse {
   }>;
   ok: boolean;
   skipped?: boolean;
+  stale?: boolean;
   error?: string;
   diagnostics?: LlmRequestDiagnostics;
   result?: {
@@ -111,6 +112,19 @@ interface LlmResponse {
 }
 
 type ActiveField = HTMLTextAreaElement | HTMLInputElement | HTMLElement;
+type ReviewTarget = { canvasId: string | null; nodeId: string };
+type SavedReviewInputs = { prompt: string; materials: string };
+type ReviewTask = {
+  id: number;
+  draft: ReviewDraft;
+  saved: SavedReviewInputs | null;
+  editedPrompt?: string;
+  status: "running" | "done" | "error";
+  title: string;
+  container: HTMLElement;
+  tab: HTMLButtonElement;
+  timer?: ReturnType<typeof setInterval>;
+};
 
 export default defineContentScript({
   matches: [...TAPNOW_MATCHES, "https://workrally.qq.com/*"],
@@ -154,8 +168,7 @@ export default defineContentScript({
         previewSequence: number;
         activeNodeId: string | null;
         lastDraft: ReviewDraft | null;
-        pendingTimer: ReturnType<typeof setInterval> | null;
-        tasks: Map<number, { id: number; draft: ReviewDraft; status: "running" | "done" | "error"; title: string; container: HTMLElement; tab: HTMLButtonElement; timer?: ReturnType<typeof setInterval> }>;
+        tasks: Map<number, ReviewTask>;
         activeTaskId: number | null;
       } = {
         settings: DEFAULT_SETTINGS,
@@ -172,7 +185,6 @@ export default defineContentScript({
         previewSequence: 0,
         activeNodeId: null,
         lastDraft: null,
-        pendingTimer: null,
         tasks: new Map(),
         activeTaskId: null
       };
@@ -201,6 +213,10 @@ export default defineContentScript({
             <button class="action primary detect" type="button">检测</button>
           </footer>
         </section>
+        <dialog class="material-preview" aria-label="审阅图片">
+          <form method="dialog"><button type="submit">关闭图片</button></form>
+          <img alt="">
+        </dialog>
       `;
 
       document.documentElement.append(host);
@@ -231,6 +247,9 @@ export default defineContentScript({
       grip.append(createElement(GripVertical));
       resetPosition.append(createElement(RotateCcw));
       const panel = shadow.querySelector<HTMLElement>(".panel")!;
+      const materialPreview = shadow.querySelector<HTMLDialogElement>(".material-preview")!;
+      const materialImage = materialPreview.querySelector("img")!;
+      materialPreview.addEventListener("close", () => materialImage.removeAttribute("src"));
       let body = shadow.querySelector<HTMLElement>(".body")!;
       const previewBody = body;
       body.setAttribute("role", "tabpanel");
@@ -278,7 +297,7 @@ export default defineContentScript({
         tabs.append(tab);
         body.after(container);
         tab.onclick = () => showTask(id);
-        state.tasks.set(id, { id, draft, status: "running", title, container, tab });
+        state.tasks.set(id, { id, draft, saved: null, status: "running", title, container, tab });
         showTask(id);
         return id;
       }
@@ -298,7 +317,6 @@ export default defineContentScript({
       const close = shadow.querySelector<HTMLButtonElement>(".close")!;
       const closeAction = shadow.querySelector<HTMLButtonElement>(".close-action")!;
       const detectButton = shadow.querySelector<HTMLButtonElement>(".detect")!;
-      let reviewStage = "";
       let previousReview: { identity: string; result: NonNullable<LlmResponse["result"]> } | null = null;
       close.append(createElement(X));
       detectButton.prepend(createElement(ScanLine));
@@ -350,7 +368,7 @@ export default defineContentScript({
           if (field?.closest(PROMPT_SELECTOR) && currentSelection()) {
             state.activeField = field;
             state.activeNodeId = currentSelection();
-            state.activeNode = findNodeById(state.activeNodeId);
+            state.activeNode = findNodeById(root, state.activeNodeId);
           }
           return;
         }
@@ -416,6 +434,7 @@ export default defineContentScript({
           )
           .map((image) => ({
             url: sourceImageUrl(image.currentSrc || image.src),
+            alt: image.alt,
             width: image.naturalWidth,
             height: image.naturalHeight
           }))
@@ -448,42 +467,21 @@ export default defineContentScript({
         };
       }
 
-      function findNodeById(nodeId: string | null): Element | null {
+      function findNodeById(root: ParentNode, nodeId: string | null): Element | null {
         if (!nodeId) return null;
-        return [...currentCanvasRoot().querySelectorAll(CANVAS_NODE_SELECTOR)].find(
+        return [...root.querySelectorAll(CANVAS_NODE_SELECTOR)].find(
           (node) => node.getAttribute("data-id") === nodeId
         ) || null;
       }
 
-      function incomingNodeIds(nodeId: string | null): string[] {
-        if (!nodeId) return [];
-        const result: string[] = [];
-        for (const edge of currentCanvasRoot().querySelectorAll("[aria-label^='Edge from ']")) {
-          const label = edge.getAttribute("aria-label") || "";
-          const match = label.match(/^Edge from (.+) to (.+)$/);
-          if (match?.[2] === nodeId) result.push(match[1]);
-        }
-        return [...new Set(result)];
-      }
-
-      function outgoingNodeIds(nodeId: string | null): string[] {
-        if (!nodeId) return [];
-        const result: string[] = [];
-        for (const edge of currentCanvasRoot().querySelectorAll("[aria-label^='Edge from ']")) {
-          const label = edge.getAttribute("aria-label") || "";
-          const match = label.match(/^Edge from (.+) to (.+)$/);
-          if (match?.[1] === nodeId) result.push(match[2]);
-        }
-        return [...new Set(result)];
-      }
-
       function domConnectionsFor(
+        root: ParentNode,
         nodeId: string | null,
         direction: "incoming" | "outgoing"
       ): ReviewConnectionInfo[] {
         if (!nodeId) return [];
         const result: ReviewConnectionInfo[] = [];
-        for (const edge of currentCanvasRoot().querySelectorAll("[aria-label^='Edge from ']")) {
+        for (const edge of root.querySelectorAll("[aria-label^='Edge from ']")) {
           const label = edge.getAttribute("aria-label") || "";
           const match = label.match(/^Edge from (.+) to (.+)$/);
           if (!match) continue;
@@ -641,11 +639,13 @@ export default defineContentScript({
         } catch { return { error: "无法读取图片。" }; }
       }
 
-      async function getDraft(pinnedNodeId?: string): Promise<ReviewDraft> {
-        const root = currentCanvasRoot();
-        const canvasId = companionRoute(location.href).canvasId;
-        if (!pinnedNodeId && !currentSelection() && root.querySelector(CANVAS_NODE_SELECTOR)) return { canvasId };
-        const selectedNode = pinnedNodeId ? findNodeById(pinnedNodeId) : selectedCanvasNode(root, state.activeNodeId);
+      async function getDraft(target?: ReviewTarget): Promise<{ draft: ReviewDraft; saved: SavedReviewInputs | null; live: boolean }> {
+        const activeCanvas = companionRoute(location.href).canvasId;
+        const canvasId = target ? target.canvasId : activeCanvas;
+        const live = !target || (canvasId === activeCanvas && currentSelection() === target.nodeId);
+        const root = live ? currentCanvasRoot() : document.createElement("div");
+        if (!target && !currentSelection() && root.querySelector(CANVAS_NODE_SELECTOR)) return { draft: { canvasId }, saved: null, live };
+        const selectedNode = live ? selectedCanvasNode(root, state.activeNodeId) : null;
         const editor = selectedNode?.querySelector<ActiveField>(`${PROMPT_SELECTOR.split(", ").map(selector => `${selector} textarea, ${selector} [contenteditable=true]`).join(", ")}`) ||
           (root.querySelectorAll(`${CANVAS_NODE_SELECTOR}.selected`).length === 1
             ? root.querySelector<ActiveField>("[data-node-generation-workbench]:not([inert]) textarea, [data-node-generation-workbench]:not([inert]) [contenteditable=true]")
@@ -664,11 +664,11 @@ export default defineContentScript({
         // node one interaction behind.
         const rememberedNode =
           selectedNode ||
-          (state.activeNode && root.contains(state.activeNode)
+          (live && state.activeNode && root.contains(state.activeNode)
             ? state.activeNode
-            : findNodeById(state.activeNodeId));
-        const nodeElement = rememberedNode || (field ? nodeFor(field) : null);
-        const nodeId = getNodeId(nodeElement) || state.activeNodeId;
+            : findNodeById(root, target?.nodeId || state.activeNodeId));
+        const nodeElement = live ? rememberedNode || (field ? nodeFor(field) : null) : null;
+        const nodeId = target?.nodeId || getNodeId(nodeElement) || state.activeNodeId;
         const domNodeType = nodeTypeOf(nodeElement);
         const currentNodeText = nodeTextOf(nodeElement);
         const fieldIsPrompt = Boolean(
@@ -677,6 +677,21 @@ export default defineContentScript({
         const fieldPrompt = fieldIsPrompt && field
           ? promptValue("value" in field ? field.value : field.textContent)
           : "";
+        // Snapshot every DOM value before the first await. A canvas switch can
+        // replace the shared editor, node wrappers and edges during the fetch.
+        const runningPrompt = nodeElement?.querySelector<HTMLElement>(".cv2-node-running__prompt");
+        const runningPromptValue = !fieldIsPrompt && runningPrompt && visible(runningPrompt) ? promptValue(runningPrompt.innerText) : "";
+        const domReferenceUrls = focusedReferenceUrls(nodeElement);
+        const domFocusInfo = nodeElement ? domNodeInfo(nodeElement) : null;
+        const domIncoming = domConnectionsFor(root, nodeId, "incoming");
+        const domOutgoing = domConnectionsFor(root, nodeId, "outgoing");
+        const domInfos = (ids: string[]) => [...new Set(ids)].flatMap(id => {
+          const node = findNodeById(root, id);
+          const info = node && domNodeInfo(node);
+          return info ? [info] : [];
+        });
+        const domIncomingInfos = domInfos(domIncoming.map(edge => edge.source));
+        const domOutgoingInfos = domInfos(domOutgoing.map(edge => edge.target));
         let apiSnapshot: TapNowCanvasSnapshot | null = null;
         let apiEndpoint = "";
         let apiSnapshotError = "";
@@ -734,9 +749,15 @@ export default defineContentScript({
         const apiIncomingInfos = apiIncomingRecords
           .map((node) => toReviewNodeInfo(node, sourceImageUrl))
           .filter((node): node is ReviewNodeInfo => Boolean(node));
-        const domConnectedNodes = incomingNodeIds(nodeId)
-          .map((sourceId) => findNodeById(sourceId))
-          .filter((node): node is Element => Boolean(node));
+        const saved = apiSnapshot ? {
+          prompt: promptValue(apiFocusInfo?.prompt),
+          materials: JSON.stringify([
+            apiFocusInfo && [apiFocusInfo.nodeType, apiFocusInfo.nodeType === "text" ? apiFocusInfo.text : "",
+              apiFocusInfo.data.src, apiFocusInfo.media.map(media => media.url)],
+            apiIncomingConnections.map(({ source, targetHandle }) => [source, targetHandle]),
+            apiIncomingInfos.map(info => [info.id, info.nodeType, info.nodeType === "text" ? info.text : "", info.media.map(media => media.url)])
+          ])
+        } : null;
         const apiOutgoingConnectionsUnordered = (apiSnapshot?.connections || [])
           .filter((connection) => String(connection.source || "") === nodeId)
           .map(toReviewConnectionInfo)
@@ -750,15 +771,10 @@ export default defineContentScript({
         const apiOutgoingInfos = apiOutgoingRecords
           .map((node) => toReviewNodeInfo(node, sourceImageUrl))
           .filter((node): node is ReviewNodeInfo => Boolean(node));
-        const domOutgoingNodes = outgoingNodeIds(nodeId)
-          .map((targetId) => findNodeById(targetId))
-          .filter((node): node is Element => Boolean(node));
         const incomingCandidateInfos = [
           ...new Map(
             [
-              ...domConnectedNodes
-                .map(domNodeInfo)
-                .filter((node): node is ReviewNodeInfo => Boolean(node)),
+              ...domIncomingInfos,
               ...apiIncomingInfos
             ].map((info) => [info.id, info] as const)
           ).values()
@@ -766,14 +782,11 @@ export default defineContentScript({
         const outgoingCandidateInfos = [
           ...new Map(
             [
-              ...domOutgoingNodes
-                .map(domNodeInfo)
-                .filter((node): node is ReviewNodeInfo => Boolean(node)),
+              ...domOutgoingInfos,
               ...apiOutgoingInfos
             ].map((info) => [info.id, info] as const)
           ).values()
         ];
-        const domReferenceUrls = focusedReferenceUrls(nodeElement);
         const domReferenceOrder = domReferenceUrls.map(imageIdentity);
         const domReferenceRank = new Map(
           domReferenceOrder.map((key, index) => [key, index] as const)
@@ -812,7 +825,7 @@ export default defineContentScript({
           ...new Map(
             [
               ...apiIncomingConnections,
-              ...domConnectionsFor(nodeId, "incoming")
+              ...domIncoming
             ].map((connection) => [connection.id, connection] as const)
           ).values()
         ];
@@ -829,7 +842,7 @@ export default defineContentScript({
           ...new Map(
             [
               ...apiOutgoingConnections,
-              ...domConnectionsFor(nodeId, "outgoing")
+              ...domOutgoing
             ].map((connection) => [connection.id, connection] as const)
           ).values()
         ];
@@ -854,13 +867,12 @@ export default defineContentScript({
         };
 
         const apiPrompt = promptValue(apiFocusInfo?.prompt);
-        const runningPrompt = nodeElement?.querySelector<HTMLElement>(".cv2-node-running__prompt");
         const apiOutputText = apiFocusInfo?.text || "";
         const domCurrentPrompt =
           nodeType === "text" ? promptValue(currentNodeText) : "";
         const promptCandidates = [
           { source: "focused-node-input", value: fieldPrompt },
-          { source: "running-node-prompt", value: !fieldIsPrompt && runningPrompt && visible(runningPrompt) ? promptValue(runningPrompt.innerText) : "" },
+          { source: "running-node-prompt", value: runningPromptValue },
           { source: "tapnow-api.node.data.prompt", value: fieldIsPrompt ? "" : apiPrompt },
           {
             source: "tapnow-api.node.data.text",
@@ -893,18 +905,6 @@ export default defineContentScript({
             nodeType: connectedInfo.nodeType,
             role: "upstream-node-output"
           });
-        }
-        if (!apiSnapshot) {
-          for (const connectedNode of domConnectedNodes) {
-            if (nodeTypeOf(connectedNode) !== "text") continue;
-            const connectedText = nodeTextOf(connectedNode);
-            if (!connectedText) continue;
-            addText(connectedText, {
-              nodeId: getNodeId(connectedNode),
-              nodeType: nodeTypeOf(connectedNode),
-              role: "upstream-node-output"
-            });
-          }
         }
 
         const referenceSources: Array<{
@@ -963,20 +963,15 @@ export default defineContentScript({
           }
         }
         if (!apiSnapshot) {
-          for (const connectedNode of domConnectedNodes) {
-            const image = [...connectedNode.querySelectorAll("img")]
-              .filter(visible)
-              .find(
-                (candidate) =>
-                  candidate.naturalWidth >= 64 && candidate.naturalHeight >= 64
-              );
+          for (const info of domIncomingInfos) {
+            const image = info.media[0];
             if (!image) continue;
             addReferenceSource({
-              info: domNodeInfo(connectedNode),
-              url: image.currentSrc || image.src,
+              info,
+              url: image.url,
               alt: "referenceImage",
-              width: image.naturalWidth,
-              height: image.naturalHeight
+              width: image.width,
+              height: image.height
             });
           }
         }
@@ -1008,27 +1003,9 @@ export default defineContentScript({
         } else {
           for (const media of apiFocusInfo?.media || []) addOutputSource(media);
         }
-        if (nodeElement) {
-          for (const image of [...nodeElement.querySelectorAll("img")]) {
-            // Video-node thumbnails and reference strips are not video outputs.
-            if (nodeType === "video") continue;
-            if (
-              !visible(image) ||
-              image.naturalWidth < 64 ||
-              image.naturalHeight < 64 ||
-              image.closest(
-                "[data-testid='canvas-node-generation-input-bar']"
-              )
-            ) {
-              continue;
-            }
-            addOutputSource({
-              url: image.currentSrc || image.src,
-              alt: image.alt,
-              width: image.naturalWidth,
-              height: image.naturalHeight
-            });
-          }
+        // Video-node thumbnails and reference strips are not video outputs.
+        if (nodeType !== "video") {
+          for (const media of domFocusInfo?.media || []) addOutputSource(media);
         }
 
         const imageMaterials: NonNullable<ReviewDraft["imageMaterials"]> = [];
@@ -1170,7 +1147,7 @@ export default defineContentScript({
           }
         }
 
-        return {
+        const draft: ReviewDraft = {
           canvasId,
           nodeId,
           nodeType,
@@ -1216,6 +1193,7 @@ export default defineContentScript({
             ? "focused-page-node+tapnow-api"
             : "focused-page-node"
         };
+        return { draft, saved, live };
       }
 
       async function prepareDraftImages(
@@ -1272,7 +1250,8 @@ export default defineContentScript({
         llmError = "",
         imagePreparationAttempted = false,
         llmCalled = false,
-        requestDiagnostics: LlmRequestDiagnostics | null = null
+        requestDiagnostics: LlmRequestDiagnostics | null = null,
+        staleResult = false
       ) {
         const renderIssues = (issues: LocalReview["issues"]) => issues.map((issue) => `
               <div class="issue ${issue.severity}">
@@ -1298,7 +1277,7 @@ export default defineContentScript({
         const llmHtml = llm
           ? `<div class="llm"><div class="label">${llm.teamReview ? "GYZ 团队经验辅助审阅" : "节点审阅"}${mode ? ` · ${mode}` : ""}</div><div class="context">${escapeHtml(llm.summary)}</div></div>`
           : llmError
-            ? `<div class="llm"><div class="label">LLM 审阅</div><div class="issue"><strong>${llmCalled ? "调用失败" : "未发起审阅"}</strong><span>${escapeHtml(llmError)}</span></div></div>`
+            ? `<div class="llm"><div class="label">LLM 审阅</div><div class="issue"><strong>${staleResult ? "审阅结果已失效" : llmCalled ? "调用失败" : "未发起审阅"}</strong><span>${escapeHtml(llmError)}</span></div></div>`
             : "";
         const imageCount = draft.imageMaterials?.length || 0;
         const referenceImageCount =
@@ -1341,7 +1320,7 @@ export default defineContentScript({
           ? llm ? `已发送 ${payloadStats.sentCount} 张图片。${missingReferences}${draft.imageOverflow && !missingReferences ? "超过数量上限的参考图未发送。" : ""}${(outputImageCount || draft.outputOverflow) && !llm.astra ? "当前审阅范围仅含参考图，已有结果未发送，无法评价。" : ""}`
             : draft.imageOverflow || draft.outputOverflow ? "图片超出审阅预算，请减少素材后重试。"
             : requestDiagnostics?.phase === "started"
-            ? `${reviewStage || "正在请求 LLM 审阅"}，已等待 ${Math.floor(
+            ? `正在请求 LLM 审阅，已等待 ${Math.floor(
                 (requestDiagnostics.durationMs || 0) / 1000
               )} 秒；请求仍在处理中。`
             : imagePreparationAttempted
@@ -1483,35 +1462,56 @@ export default defineContentScript({
           <div class="context">${escapeHtml(draft.upstreamSummary || "未检测到可见上下文")}</div>
           <div class="label">素材</div>
           <div class="materials">${materialSummary}</div>
+          ${state.activeTaskId !== null ? (draft.imageMaterials || []).map((image, index) => `<button type="button" class="review-image" data-image="${index}">${escapeHtml(image.reference || image.materialId || "图片")}</button>`).join("") : ""}
           ${videoNotice ? `<div class="notice">${escapeHtml(videoNotice)}</div>` : ""}
           <details class="debug">
             <summary>开发者信息</summary>
             <pre>${escapeHtml(JSON.stringify(debugInfo, null, 2))}</pre>
           </details>
         `;
+        body.querySelectorAll<HTMLButtonElement>(".review-image").forEach(button => {
+          button.onclick = event => {
+            if (!event.isTrusted) return;
+            const image = draft.imageMaterials?.[Number(button.dataset.image)];
+            if (!image) return;
+            materialImage.src = image.dataUrl || image.url;
+            materialImage.alt = button.textContent || "";
+            materialPreview.showModal();
+          };
+        });
       }
 
-      async function currentDraft(original: ReviewDraft) {
-        if (original.canvasId !== companionRoute(location.href).canvasId) return original;
-        const draft = await getDraft(original.nodeId || undefined);
-        return state.settings.llmIncludeImages && original.imageMaterials?.some(i => i.version)
-          ? prepareDraftImages(draft) : draft;
+      async function verifyTask(task: ReviewTask) {
+        const original = task.draft;
+        if (!original.nodeId) return false;
+        const current = await getDraft({ canvasId: original.canvasId ?? null, nodeId: original.nodeId });
+        if (task.saved && (!current.saved || task.saved.materials !== current.saved.materials ||
+          (task.saved.prompt !== current.saved.prompt && current.saved.prompt !== original.prompt))) return false;
+        if (current.live) {
+          // The editor may have reopened with the same content from a different source.
+          const identity = (draft: ReviewDraft) => draftIdentity({ ...draft, promptSource: undefined,
+            nodeInfo: draft.nodeInfo ? { ...draft.nodeInfo, updatedAt: null } : null,
+            imageMaterials: draft.imageMaterials?.map(image => ({ ...image, version: undefined })) });
+          if (identity(current.draft) !== identity(original)) return false;
+        }
+        // Check the originals by URL even when their nodes are off-screen.
+        for (const image of original.imageMaterials || []) {
+          if (!image.version) continue;
+          const captured = await captureImage(image.url);
+          if (!captured.dataUrl || await digest(captured.dataUrl) !== image.version) return false;
+        }
+        return task.editedPrompt === undefined || task.editedPrompt === original.prompt;
       }
 
       // Revalidate after slow recall/permission checks, just before a trusted POST.
-      async function sendBoundMessage(draft: ReviewDraft, sequence: number, message: { clientRequestId: string; type: string; [key: string]: unknown }) {
+      async function sendBoundMessage(draft: ReviewDraft, task: ReviewTask, message: { clientRequestId: string; type: string; [key: string]: unknown }) {
         const verify = (request: any, _sender: unknown, respond: (value: { ok: boolean }) => void) => {
           if (request?.type !== "tapnow:verify-review" || request.clientRequestId !== message.clientRequestId) return false;
-          if (!state.tasks.has(sequence)) {
+          if (!state.tasks.has(task.id)) {
             respond({ ok: false });
             return false;
           }
-          if (draft.canvasId !== companionRoute(location.href).canvasId) {
-            respond({ ok: true });
-            return false;
-          }
-          void currentDraft(draft).then(current => respond({ ok: state.tasks.has(sequence) &&
-            draftIdentity(current) === draftIdentity(draft) }), () => respond({ ok: false }));
+          void verifyTask(task).then(ok => respond({ ok: ok && state.tasks.has(task.id) }), () => respond({ ok: false }));
           return true;
         };
         browser.runtime.onMessage.addListener(verify);
@@ -1519,7 +1519,7 @@ export default defineContentScript({
         finally { browser.runtime.onMessage.removeListener?.(verify); }
       }
 
-      function showFeedback(draft: ReviewDraft, response: LlmResponse, sequence: number) {
+      function showFeedback(draft: ReviewDraft, response: LlmResponse, task: ReviewTask) {
         const { ticket, feedbackNotice } = response;
         const anchor = body.querySelector(".feedback-anchor")!;
         if (!ticket) {
@@ -1558,17 +1558,17 @@ export default defineContentScript({
           delete status.dataset.done;
           status.textContent = "正在核对原图和目标…";
           try {
-            const current = await currentDraft(draft);
-            if (!state.tasks.has(sequence) || !form.isConnected) return;
-            if (draftIdentity(current) !== draftIdentity(draft)) {
+            const verified = await verifyTask(task);
+            if (!state.tasks.has(task.id) || !form.isConnected) return;
+            if (!verified) {
               status.textContent = "输入或素材已变化，未提交反馈。请重新审阅。";
               return;
             }
             if (attempt.text !== text) attempt = { text, id: crypto.randomUUID() };
             status.textContent = "正在提交 GYZ 团队反馈…";
-            const reply = await sendBoundMessage(draft, sequence, { type: "tapnow:review-feedback", ticket, clientRequestId: crypto.randomUUID(),
+            const reply = await sendBoundMessage(draft, task, { type: "tapnow:review-feedback", ticket, clientRequestId: crypto.randomUUID(),
               text, feedbackId: attempt.id });
-            if (!state.tasks.has(sequence) || !form.isConnected) return;
+            if (!state.tasks.has(task.id) || !form.isConnected) return;
             if (!reply?.ok) {
               status.textContent = reply?.error || "未能确认提交，请重试。";
               return;
@@ -1588,13 +1588,13 @@ export default defineContentScript({
       async function sendLlmReview(
         draft: ReviewDraft,
         clientRequestId: string,
-        sequence: number,
+        task: ReviewTask,
         bindingId: string
       ): Promise<LlmResponse> {
+        const pageStartedAt = Date.now();
         const timeoutMs = IMAGE_REVIEW_TIMEOUT_MS;
         const progress = (message: any) => {
-          if (state.tasks.has(sequence) && message?.type === "tapnow:review-progress" && message.clientRequestId === clientRequestId) {
-            const task = state.tasks.get(sequence)!;
+          if (state.tasks.has(task.id) && message?.type === "tapnow:review-progress" && message.clientRequestId === clientRequestId) {
             task.tab.textContent = `${task.title} · ${message.stage}`;
           }
         };
@@ -1602,10 +1602,15 @@ export default defineContentScript({
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
-            sendBoundMessage(draft, sequence, {
+            (sendBoundMessage(draft, task, {
               type: "tapnow:llm-review",
-              clientRequestId, bindingId
-            }) as Promise<LlmResponse>,
+              clientRequestId, bindingId, pageStartedAt
+            }) as Promise<LlmResponse>).then(async response => {
+              if (response?.ok && !(await verifyTask(task))) {
+                return { ok: false, stale: true, error: "输入或素材已变化（检测期间有更新），请重新审阅该节点。" };
+              }
+              return response;
+            }),
             new Promise<LlmResponse>((_, reject) => {
               timer = setTimeout(
                 () => reject(new Error(`LLM 请求超过 ${(timeoutMs / 1000).toFixed(0)} 秒，已停止等待。`)),
@@ -1616,7 +1621,6 @@ export default defineContentScript({
         } finally {
           if (timer) clearTimeout(timer);
           browser.runtime.onMessage.removeListener?.(progress);
-          reviewStage = "";
         }
       }
 
@@ -1665,7 +1669,7 @@ export default defineContentScript({
         closePanel();
         const sequence = ++state.previewSequence;
         const canvas = companionRoute(location.href).canvasId;
-        const draft = await getDraft();
+        const { draft } = await getDraft();
         if (sequence !== state.previewSequence || canvas !== companionRoute(location.href).canvasId) return;
         if (currentSelection() && !matchesSelection(draft)) return;
         state.lastDraft = draft;
@@ -1701,30 +1705,27 @@ export default defineContentScript({
       }
 
       async function detect() {
-        if (!state.lastDraft || !matchesSelection(state.lastDraft)) { closePanel(); return; }
-        const taskCanvas = state.lastDraft.canvasId;
-        const sequence = addTask(state.lastDraft);
+        const preview = state.lastDraft;
+        if (!preview?.nodeId || !matchesSelection(preview)) { closePanel(); return; }
+        const pendingDraft = getDraft({ canvasId: preview.canvasId ?? null, nodeId: preview.nodeId });
+        const sequence = addTask(preview);
         const task = state.tasks.get(sequence)!;
         panel.classList.remove("hidden");
-        const canvas = companionRoute(location.href).canvasId;
         const prepareImages = state.settings.llmIncludeImages;
         const taskSettings = state.settings;
         let draft = task.draft;
-        const local = reviewDraft(draft, taskSettings);
         const failTask = (message: string) => {
           task.status = "error";
           updateTask(sequence, "error");
-          renderTask(sequence, () => render(draft, local, null, message, prepareImages));
-          showTask(sequence);
+          renderTask(sequence, () => render(draft, reviewDraft(draft, taskSettings), null, message, prepareImages));
         };
         let bindingId: string;
         try {
-          bindingId = (await loadCompanionSettings(browser.storage)).bindingId;
-          draft = await getDraft(draft.nodeId || undefined);
-          if (taskCanvas !== companionRoute(location.href).canvasId || !draft.nodeId) {
-            failTask("当前画布或节点已离开，此任务未发送。请留在原画布重试。");
-            return;
-          }
+          const [snapshot, config] = await Promise.all([pendingDraft, loadCompanionSettings(browser.storage)]);
+          bindingId = config.bindingId;
+          draft = snapshot.draft;
+          task.saved = snapshot.saved;
+          renderTask(sequence, () => render(draft, reviewDraft(draft, taskSettings)));
           if (prepareImages) draft = await prepareDraftImages(draft);
         } catch (error) {
           failTask(error instanceof Error ? error.message : String(error));
@@ -1768,31 +1769,25 @@ export default defineContentScript({
         };
         task.timer = setInterval(refreshPendingState, 1_000);
         try {
-          const response = await sendLlmReview(draft, clientRequestId, sequence, bindingId);
+          const response = await sendLlmReview(draft, clientRequestId, task, bindingId);
           if (!state.tasks.has(sequence)) return;
+          draft = { ...draft };
           if (response?.reviewedImages) draft.imageMaterials = response.reviewedImages;
           if (response?.creativeMemory) draft.creativeMemory = parseCreativeMemory(response.creativeMemory);
           if (Array.isArray(response?.videoEvidence)) {
-            for (const video of draft.videoMaterials || []) {
+            draft.videoMaterials = draft.videoMaterials?.map(video => {
               const evidence = response.videoEvidence.find((item: any) => item.materialId === video.materialId && item.url === video.url);
-              if (evidence) {
-                Object.assign(video, {
+              return evidence ? { ...video,
                   audio: evidence.audio,
                   error: evidence.error,
                   omittedFrames: evidence.omittedFrames,
                   preparedFrameCount: evidence.frameCount,
                   sampledTimestamps: evidence.sampledTimestamps
-                });
-              }
-            }
+              } : video;
+            });
           }
-          const current = await currentDraft(draft);
           if (response?.bindingId && response.bindingId !== (await loadCompanionSettings(browser.storage)).bindingId) {
             throw new Error("账号已变化，请重新检测。");
-          }
-          if (draftIdentity(current) !== draftIdentity(draft)) {
-            failTask("输入或素材已变化（检测期间有更新），请重新审阅该节点。");
-            return;
           }
           const responseDiagnostics =
             response?.diagnostics ||
@@ -1815,10 +1810,11 @@ export default defineContentScript({
               response?.error || "",
               prepareImages,
               !response?.skipped,
-              responseDiagnostics
+              responseDiagnostics,
+              response?.stale
             ));
             task.container.scrollTop = 0;
-            if (response?.ok && response.result) renderTask(sequence, () => showFeedback(draft, response, sequence));
+            if (response?.ok && response.result) renderTask(sequence, () => showFeedback(draft, response, task));
           }
         } catch (error) {
           if (state.tasks.has(sequence)) {
@@ -1855,7 +1851,7 @@ export default defineContentScript({
 
       function closePanel() {
         selectionObserver.disconnect();
-        reviewStage = "";
+        materialPreview.close();
         panel.classList.add("hidden");
         state.lastDraft = null;
         state.previewSequence++;
@@ -1945,6 +1941,19 @@ export default defineContentScript({
       }, { capture: true, signal: lifecycle.signal });
       if (!workrally) document.addEventListener("pointerdown", (event) => {
         rememberActive(event.target as Element | null);
+      }, { capture: true, signal: lifecycle.signal });
+      if (!workrally) document.addEventListener("input", event => {
+        const field = event.target as ActiveField | null;
+        if (!field?.closest(PROMPT_SELECTOR) || !currentCanvasRoot().contains(field)) return;
+        const node = nodeFor(field);
+        const nodeId = node ? getNodeId(node) : currentSelection();
+        const canvasId = companionRoute(location.href).canvasId;
+        const value = promptValue("value" in field ? field.value : field.textContent);
+        for (const task of state.tasks.values()) {
+          if (task.draft.canvasId === canvasId && task.draft.nodeId === nodeId) {
+            task.editedPrompt = opaquePromptReason(value) ? "" : value;
+          }
+        }
       }, { capture: true, signal: lifecycle.signal });
 
       const applySettings = async () => {
