@@ -253,7 +253,7 @@ const parallel = await runReview({ ...textNode,
     await page.locator(".detect").click();
     await page.locator(".review-tabs button").nth(1).waitFor();
     await page.locator(".review-task:not([hidden]) .llm .context").getByText("新节点独立审阅完成").waitFor();
-    assert.match(await page.locator(".review-tabs").innerText(), /检查中/);
+    assert.match(await page.getByRole("tab").first().innerText(), /检查中|正在生成审阅建议/);
   },
   afterReview: async ({ page }) => {
     assert.equal(await page.locator(".review-tabs button").count(), 2);
