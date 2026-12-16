@@ -1,6 +1,6 @@
 # TapNow ZIP Distribution And Runtime Setup
 
-Companion 0.1.39 connects to a signed-in ACU Runtime from Chrome. Keep Runtime
+Companion 0.1.40 connects to a signed-in ACU Runtime from Chrome. Keep Runtime
 running with a usable account key selected. If Chrome asks for a Runtime update,
 install it from Runtime's application update settings. Backup stays at 0.1.35.
 Selected installation is ZIP extraction plus Chrome Load Unpacked. Chrome Web

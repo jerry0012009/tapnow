@@ -36,7 +36,7 @@ async function send(runtime: NativeAPI, message: Record<string, unknown>) {
   return reply;
 }
 
-export async function connectRuntime(edition: "backup" | "companion", runtime: NativeAPI, storage: LocalStorage, explicit = true, expectedId?: string) {
+export async function connectRuntime(edition: "backup" | "companion", runtime: NativeAPI, storage: LocalStorage, explicit = true, expectedId?: string, requestedModel?: string) {
   const version = runtime.getManifest().version;
   const saved = await storage.get(["runtimePendingReceipt", "runtimeConnection", "runtimeBackupGrant", "runtimeBackupVersion", "apiKey"]);
   const pending = saved.runtimePendingReceipt;
@@ -50,7 +50,8 @@ export async function connectRuntime(edition: "backup" | "companion", runtime: N
   if (automatic && (!canRestore || pending)) throw new Error("没有可自动恢复的已确认连接，请启动或更新 ACU Runtime，点击连接后重新检测。");
   if (expectedId && expectedId !== await connectionId(saved)) throw new Error(changed);
   const acknowledge = (grant: string) => send(runtime, edition === "companion" ? { action: "commit", grant } : { action: "ack", grant, success: true });
-  if ((explicit || edition === "backup") && valid && pending?.version === version && pending.grant === previous.grant && (managed || edition === "backup")) {
+  const editModel = requestedModel || "";
+  if (!editModel && (explicit || edition === "backup") && valid && pending?.version === version && pending.grant === previous.grant && (managed || edition === "backup")) {
     try {
       if (managed) parseRuntimeSettings(previous.settings);
       await acknowledge(pending.grant);
@@ -59,10 +60,15 @@ export async function connectRuntime(edition: "backup" | "companion", runtime: N
     } catch { /* A restart or a new explicit pairing may supersede this receipt. */ }
   }
   const reply = edition === "companion"
-    ? await send(runtime, { action: explicit ? "pair" : "restore", ...(!explicit && canRestore ? { grant: previous.grant } : {}) })
+    ? await send(runtime, { action: explicit ? "pair" : "restore", ...(editModel && managed && valid ? { grant: previous.grant } : {}), ...(editModel ? { model: editModel } : {}), ...(!explicit && canRestore ? { grant: previous.grant } : {}) })
     : await send(runtime, { action: "connect" });
   if (typeof reply.grant !== "string" || !receipt.test(reply.grant)) throw new Error("接入回复无效，请更新 ACU Runtime。");
   const grant = reply.grant;
+  const settings = edition === "companion" ? parseRuntimeSettings(reply.settings) : undefined;
+  if (editModel && settings?.llmModel !== editModel) {
+    if (!reply.confirmed) await send(runtime, { action: "reject", grant, success: false }).catch(() => {});
+    throw new Error("ACU Runtime 未应用所选模型，现有连接仍保留。请更新 Runtime 后重试。");
+  }
   if (automatic) {
     // A restore is confirmation of this receipt only, never a new pairing.
     const latest = await storage.get(["runtimeConnection", "runtimePendingReceipt", "apiKey"]);
@@ -82,7 +88,6 @@ export async function connectRuntime(edition: "backup" | "companion", runtime: N
   try {
     if (reply.config != null || reply.apiKey != null) throw new Error();
     const runtimePendingReceipt = { grant, version };
-    const settings = edition === "companion" ? parseRuntimeSettings(reply.settings) : undefined;
     await storage.set(edition === "companion" ? {
       apiKey: "", companionTrialDefaultsVersion: 1, runtimePendingReceipt,
       runtimeConnection: { managed: true, settings, version, grant }

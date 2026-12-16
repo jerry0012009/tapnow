@@ -8,7 +8,7 @@ if (process.env.TAPNOW_TRIAL_KEY_FILE) throw new Error("Runtime channel must not
 const { name: packageName, version } = JSON.parse(readFileSync("package.json", "utf8"));
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid version");
 const identities = JSON.parse(readFileSync("extension-identities.json", "utf8"));
-const companionOnly = ["0.1.36", "0.1.37", "0.1.38", "0.1.39"].includes(version);
+const companionOnly = ["0.1.36", "0.1.37", "0.1.38", "0.1.39", "0.1.40"].includes(version);
 // The published Runtime ZIP differs from the same-version development build.
 const retainedBackup = {
   version: "0.1.35",

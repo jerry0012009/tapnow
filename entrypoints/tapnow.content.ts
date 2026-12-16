@@ -151,9 +151,12 @@ export default defineContentScript({
         dragOriginLeft: number;
         dragOriginTop: number;
         reviewSequence: number;
+        previewSequence: number;
         activeNodeId: string | null;
         lastDraft: ReviewDraft | null;
         pendingTimer: ReturnType<typeof setInterval> | null;
+        tasks: Map<number, { id: number; draft: ReviewDraft; status: "running" | "done" | "error"; title: string; container: HTMLElement; tab: HTMLButtonElement; timer?: ReturnType<typeof setInterval> }>;
+        activeTaskId: number | null;
       } = {
         settings: DEFAULT_SETTINGS,
         activeField: null,
@@ -166,9 +169,12 @@ export default defineContentScript({
         dragOriginLeft: 0,
         dragOriginTop: 0,
         reviewSequence: 0,
+        previewSequence: 0,
         activeNodeId: null,
         lastDraft: null,
-        pendingTimer: null
+        pendingTimer: null,
+        tasks: new Map(),
+        activeTaskId: null
       };
 
       const host = document.createElement("div");
@@ -187,6 +193,7 @@ export default defineContentScript({
             <div class="acu-brand"><span class="acu-mark" aria-hidden="true">A</span><div><span class="acu-wordmark">ACU 节点审阅</span></div></div>
             <button class="close" type="button" aria-label="关闭" title="关闭"></button>
           </header>
+          <nav class="review-tabs" role="tablist" aria-label="并行审阅任务"></nav>
           <div class="body"></div>
           <div class="learn-notice">有写入权限的 GYZ 成员提交审阅后，系统会自动评估当前提示词，供团队复用。无提示词时跳过评估。</div>
           <footer class="footer">
@@ -224,7 +231,70 @@ export default defineContentScript({
       grip.append(createElement(GripVertical));
       resetPosition.append(createElement(RotateCcw));
       const panel = shadow.querySelector<HTMLElement>(".panel")!;
-      const body = shadow.querySelector<HTMLElement>(".body")!;
+      let body = shadow.querySelector<HTMLElement>(".body")!;
+      const previewBody = body;
+      body.setAttribute("role", "tabpanel");
+      const tabs = shadow.querySelector<HTMLElement>(".review-tabs")!;
+      const taskBodies = new Map<number, HTMLElement>();
+      function showTask(id: number) {
+        const next = taskBodies.get(id);
+        if (!next) return;
+        previewBody.hidden = true;
+        for (const child of taskBodies.values()) child.hidden = child !== next;
+        body = next;
+        state.activeTaskId = id;
+        for (const task of state.tasks.values()) {
+          task.tab.setAttribute("aria-selected", String(task.id === id));
+          task.tab.tabIndex = task.id === id ? 0 : -1;
+        }
+        const task = state.tasks.get(id);
+        detectButton.disabled = task?.status === "running";
+      }
+      function showPreview() {
+        state.activeTaskId = null;
+        previewBody.hidden = false;
+        for (const container of taskBodies.values()) container.hidden = true;
+        body = previewBody;
+        for (const task of state.tasks.values()) {
+          task.tab.setAttribute("aria-selected", "false");
+          task.tab.tabIndex = -1;
+        }
+        detectButton.disabled = !state.lastDraft || !matchesSelection(state.lastDraft);
+      }
+      function addTask(draft: ReviewDraft) {
+        const id = ++state.reviewSequence;
+        const tab = document.createElement("button");
+        tab.type = "button";
+        tab.className = "review-tab";
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("aria-controls", `review-task-${id}`);
+        const title = `审阅任务 ${state.tasks.size + 1} · ${draft.nodeInfo?.title || draft.nodeType || draft.nodeId || "节点"}`;
+        tab.textContent = `${title} · 检查中`;
+        const container = document.createElement("div");
+        container.id = `review-task-${id}`;
+        container.className = "body review-task";
+        container.setAttribute("role", "tabpanel");
+        taskBodies.set(id, container);
+        tabs.append(tab);
+        body.after(container);
+        tab.onclick = () => showTask(id);
+        state.tasks.set(id, { id, draft, status: "running", title, container, tab });
+        showTask(id);
+        return id;
+      }
+      function updateTask(id: number, status?: "done" | "error", suffix = "") {
+        const task = state.tasks.get(id);
+        if (!task) return;
+        if (status) task.status = status;
+        task.tab.textContent = `${task.title} · ${status === "done" ? "已完成" : status === "error" ? "未完成" : suffix || "检查中"}`;
+      }
+      function renderTask(id: number, renderNow: () => void) {
+        const active = state.activeTaskId;
+        showTask(id);
+        renderNow();
+        if (active === null) showPreview();
+        else if (active !== id) showTask(active);
+      }
       const close = shadow.querySelector<HTMLButtonElement>(".close")!;
       const closeAction = shadow.querySelector<HTMLButtonElement>(".close-action")!;
       const detectButton = shadow.querySelector<HTMLButtonElement>(".detect")!;
@@ -571,11 +641,11 @@ export default defineContentScript({
         } catch { return { error: "无法读取图片。" }; }
       }
 
-      async function getDraft(): Promise<ReviewDraft> {
+      async function getDraft(pinnedNodeId?: string): Promise<ReviewDraft> {
         const root = currentCanvasRoot();
         const canvasId = companionRoute(location.href).canvasId;
-        if (!currentSelection() && root.querySelector(CANVAS_NODE_SELECTOR)) return { canvasId };
-        const selectedNode = selectedCanvasNode(root, state.activeNodeId);
+        if (!pinnedNodeId && !currentSelection() && root.querySelector(CANVAS_NODE_SELECTOR)) return { canvasId };
+        const selectedNode = pinnedNodeId ? findNodeById(pinnedNodeId) : selectedCanvasNode(root, state.activeNodeId);
         const editor = selectedNode?.querySelector<ActiveField>(`${PROMPT_SELECTOR.split(", ").map(selector => `${selector} textarea, ${selector} [contenteditable=true]`).join(", ")}`) ||
           (root.querySelectorAll(`${CANVAS_NODE_SELECTOR}.selected`).length === 1
             ? root.querySelector<ActiveField>("[data-node-generation-workbench]:not([inert]) textarea, [data-node-generation-workbench]:not([inert]) [contenteditable=true]")
@@ -1156,7 +1226,7 @@ export default defineContentScript({
         let { imageOverflow, outputOverflow } = draft;
         let chars = 0;
         for (const image of draft.imageMaterials) {
-          if (previewSequence !== undefined && previewSequence !== state.reviewSequence) return draft;
+          if (previewSequence !== undefined && previewSequence !== state.previewSequence) return draft;
           const captured = image.dataUrl ? { dataUrl: image.dataUrl, compression: image.compression,
             sourceUrl: image.captureSourceUrl } : await captureImage(image.url);
           const length = captured.dataUrl?.length || 0;
@@ -1226,7 +1296,7 @@ export default defineContentScript({
         const outputMode = llm ? llm.outputSent : !llmError && state.settings.llmIncludeImages && hasFocusedOutput(draft);
         const mode = outputMode ? (draft.prompt ? "对照提示词审阅当前结果" : "直接审阅当前结果") : "";
         const llmHtml = llm
-          ? `<div class="llm"><div class="label">${llm.teamReview ? "GYZ 团队审阅" : "LLM 审阅"}${mode ? ` · ${mode}` : ""} · ${escapeHtml(llm.model)}${llm.astra ? " · high" : ""}</div><div class="context">${escapeHtml(llm.summary)}</div></div>`
+          ? `<div class="llm"><div class="label">${llm.teamReview ? "GYZ 团队经验辅助审阅" : "节点审阅"}${mode ? ` · ${mode}` : ""}</div><div class="context">${escapeHtml(llm.summary)}</div></div>`
           : llmError
             ? `<div class="llm"><div class="label">LLM 审阅</div><div class="issue"><strong>${llmCalled ? "调用失败" : "未发起审阅"}</strong><span>${escapeHtml(llmError)}</span></div></div>`
             : "";
@@ -1400,11 +1470,11 @@ export default defineContentScript({
           ${llmHtml}
           ${previous ? `<div class="label">当前稿件 · 上次成功审阅</div><div class="context">${escapeHtml(previous.summary)}</div>` : ""}
           ${advice ? renderIssues(advice.issues) + renderSuggestions(advice.suggestions) : ""}
-          ${llm ? creativeMemoryMarkup(draft.creativeMemory) : ""}
+          ${creativeMemoryMarkup(draft.creativeMemory)}
           ${draft.creativeMemory?.status === "unavailable" ? `<div class="notice">${llm?.teamReview ? "本次未使用 GYZ 团队经验" : "经验召回暂不可用"}，仅依据节点素材审阅。可重新检测。</div>` : ""}
           <div class="notice review-status">${escapeHtml(imageNotice)}</div>
           <div class="feedback-anchor"></div>
-          ${timings ? `<div class="meta review-timing">连接与权限 ${seconds(timings.connectionMs + timings.permissionMs)}${llm?.teamReview && draft.prompt ? ` · 检索 ${seconds(timings.recallMs)}` : ""} · 模型 ${seconds(timings.modelMs)} · 共 ${seconds(timings.totalMs)}</div>` : ""}
+          ${timings ? `<div class="meta review-timing">连接与权限 ${seconds(timings.connectionMs + timings.permissionMs)}${llm?.teamReview && draft.prompt ? ` · 团队经验检索 ${seconds(timings.recallMs)}` : ""} · 共 ${seconds(timings.totalMs)}</div>` : ""}
           ${local.issues.length ? `<div class="label">本地规则</div>${renderIssues(local.issues)}${renderSuggestions(local.suggestions)}` : ""}
           <div class="meta">画布：${escapeHtml(draft.canvasId || "未识别")}<br>节点：${escapeHtml(draft.nodeId || "未识别")}<br>来源：${escapeHtml(draft.source || "页面")}</div>
           <div class="label">当前输入</div>
@@ -1422,7 +1492,8 @@ export default defineContentScript({
       }
 
       async function currentDraft(original: ReviewDraft) {
-        const draft = await getDraft();
+        if (original.canvasId !== companionRoute(location.href).canvasId) return original;
+        const draft = await getDraft(original.nodeId || undefined);
         return state.settings.llmIncludeImages && original.imageMaterials?.some(i => i.version)
           ? prepareDraftImages(draft) : draft;
       }
@@ -1431,12 +1502,16 @@ export default defineContentScript({
       async function sendBoundMessage(draft: ReviewDraft, sequence: number, message: { clientRequestId: string; type: string; [key: string]: unknown }) {
         const verify = (request: any, _sender: unknown, respond: (value: { ok: boolean }) => void) => {
           if (request?.type !== "tapnow:verify-review" || request.clientRequestId !== message.clientRequestId) return false;
-          if (sequence !== state.reviewSequence || !matchesSelection(draft)) {
+          if (!state.tasks.has(sequence)) {
             respond({ ok: false });
             return false;
           }
-          void currentDraft(draft).then(current => respond({ ok: sequence === state.reviewSequence &&
-            matchesSelection(draft) && draftIdentity(current) === draftIdentity(draft) }), () => respond({ ok: false }));
+          if (draft.canvasId !== companionRoute(location.href).canvasId) {
+            respond({ ok: true });
+            return false;
+          }
+          void currentDraft(draft).then(current => respond({ ok: state.tasks.has(sequence) &&
+            draftIdentity(current) === draftIdentity(draft) }), () => respond({ ok: false }));
           return true;
         };
         browser.runtime.onMessage.addListener(verify);
@@ -1484,8 +1559,8 @@ export default defineContentScript({
           status.textContent = "正在核对原图和目标…";
           try {
             const current = await currentDraft(draft);
-            if (sequence !== state.reviewSequence || !form.isConnected) return;
-            if (!matchesSelection(draft) || draftIdentity(current) !== draftIdentity(draft)) {
+            if (!state.tasks.has(sequence) || !form.isConnected) return;
+            if (draftIdentity(current) !== draftIdentity(draft)) {
               status.textContent = "输入或素材已变化，未提交反馈。请重新审阅。";
               return;
             }
@@ -1493,7 +1568,7 @@ export default defineContentScript({
             status.textContent = "正在提交 GYZ 团队反馈…";
             const reply = await sendBoundMessage(draft, sequence, { type: "tapnow:review-feedback", ticket, clientRequestId: crypto.randomUUID(),
               text, feedbackId: attempt.id });
-            if (sequence !== state.reviewSequence || !form.isConnected) return;
+            if (!state.tasks.has(sequence) || !form.isConnected) return;
             if (!reply?.ok) {
               status.textContent = reply?.error || "未能确认提交，请重试。";
               return;
@@ -1518,8 +1593,9 @@ export default defineContentScript({
       ): Promise<LlmResponse> {
         const timeoutMs = IMAGE_REVIEW_TIMEOUT_MS;
         const progress = (message: any) => {
-          if (sequence === state.reviewSequence && message?.type === "tapnow:review-progress" && message.clientRequestId === clientRequestId) {
-            reviewStage = message.stage;
+          if (state.tasks.has(sequence) && message?.type === "tapnow:review-progress" && message.clientRequestId === clientRequestId) {
+            const task = state.tasks.get(sequence)!;
+            task.tab.textContent = `${task.title} · ${message.stage}`;
           }
         };
         browser.runtime.onMessage.addListener(progress);
@@ -1540,7 +1616,7 @@ export default defineContentScript({
         } finally {
           if (timer) clearTimeout(timer);
           browser.runtime.onMessage.removeListener?.(progress);
-          if (sequence === state.reviewSequence) reviewStage = "";
+          reviewStage = "";
         }
       }
 
@@ -1587,13 +1663,14 @@ export default defineContentScript({
         updateRoute();
         if (!panel.classList.contains("hidden") && state.lastDraft && matchesSelection(state.lastDraft)) return;
         closePanel();
-        const sequence = ++state.reviewSequence;
+        const sequence = ++state.previewSequence;
         const canvas = companionRoute(location.href).canvasId;
         const draft = await getDraft();
-        if (sequence !== state.reviewSequence || canvas !== companionRoute(location.href).canvasId) return;
+        if (sequence !== state.previewSequence || canvas !== companionRoute(location.href).canvasId) return;
         if (currentSelection() && !matchesSelection(draft)) return;
         state.lastDraft = draft;
         panel.classList.remove("hidden");
+        showPreview();
         detectButton.disabled = !matchesSelection(draft);
         if (detectButton.disabled) {
           render(draft, reviewDraft(draft, state.settings), null, "请先选中一个当前画布节点。", false);
@@ -1608,7 +1685,7 @@ export default defineContentScript({
         ) {
           const preparedDraft = await prepareDraftImages(draft, sequence);
           if (
-            sequence === state.reviewSequence &&
+            sequence === state.previewSequence &&
             !panel.classList.contains("hidden")
           ) {
             state.lastDraft = preparedDraft;
@@ -1625,44 +1702,58 @@ export default defineContentScript({
 
       async function detect() {
         if (!state.lastDraft || !matchesSelection(state.lastDraft)) { closePanel(); return; }
-        detectButton.disabled = true;
-        const sequence = ++state.reviewSequence;
+        const taskCanvas = state.lastDraft.canvasId;
+        const sequence = addTask(state.lastDraft);
+        const task = state.tasks.get(sequence)!;
+        panel.classList.remove("hidden");
         const canvas = companionRoute(location.href).canvasId;
         const prepareImages = state.settings.llmIncludeImages;
-        const { bindingId } = await loadCompanionSettings(browser.storage);
-        const baseDraft = await getDraft();
-        const draft = prepareImages
-          ? await prepareDraftImages(baseDraft)
-          : baseDraft;
-        if (sequence !== state.reviewSequence) return;
-        if (canvas !== companionRoute(location.href).canvasId || !matchesSelection(draft)) {
-          closePanel();
+        const taskSettings = state.settings;
+        let draft = task.draft;
+        const local = reviewDraft(draft, taskSettings);
+        const failTask = (message: string) => {
+          task.status = "error";
+          updateTask(sequence, "error");
+          renderTask(sequence, () => render(draft, local, null, message, prepareImages));
+          showTask(sequence);
+        };
+        let bindingId: string;
+        try {
+          bindingId = (await loadCompanionSettings(browser.storage)).bindingId;
+          draft = await getDraft(draft.nodeId || undefined);
+          if (taskCanvas !== companionRoute(location.href).canvasId || !draft.nodeId) {
+            failTask("当前画布或节点已离开，此任务未发送。请留在原画布重试。");
+            return;
+          }
+          if (prepareImages) draft = await prepareDraftImages(draft);
+        } catch (error) {
+          failTask(error instanceof Error ? error.message : String(error));
           return;
         }
+        task.draft = draft;
         if (previousReview?.identity !== draftIdentity(draft)) previousReview = null;
-        state.lastDraft = draft;
-        const local = reviewDraft(draft, state.settings);
-        panel.classList.remove("hidden");
-        render(draft, local, null, "", prepareImages);
-        if (!state.settings.llmEnabled) {
-          render(
+        const taskLocal = reviewDraft(draft, taskSettings);
+        renderTask(sequence, () => render(draft, taskLocal, null, "", prepareImages));
+        if (!taskSettings.llmEnabled) {
+          task.status = "error";
+          updateTask(sequence, "error");
+          renderTask(sequence, () => render(
             draft,
-            local,
+            taskLocal,
             null,
             "LLM 审阅未启用，请在扩展 popup 中开启。",
             prepareImages
-          );
-          detectButton.disabled = false;
+          ));
           return;
         }
         const started = startedDiagnostics();
-        render(draft, local, null, "", prepareImages, false, started);
+        renderTask(sequence, () => render(draft, taskLocal, null, "", prepareImages, false, started));
         const clientRequestId = crypto.randomUUID();
         const refreshPendingState = () => {
-          if (sequence !== state.reviewSequence) return;
-          render(
+          if (!state.tasks.has(sequence)) return;
+          renderTask(sequence, () => render(
             draft,
-            local,
+            taskLocal,
             null,
             "",
             prepareImages,
@@ -1673,12 +1764,12 @@ export default defineContentScript({
               durationMs:
                 Date.now() - new Date(started.startedAt).getTime()
             }
-          );
+          ));
         };
-        state.pendingTimer = setInterval(refreshPendingState, 1_000);
+        task.timer = setInterval(refreshPendingState, 1_000);
         try {
           const response = await sendLlmReview(draft, clientRequestId, sequence, bindingId);
-          if (sequence !== state.reviewSequence) return;
+          if (!state.tasks.has(sequence)) return;
           if (response?.reviewedImages) draft.imageMaterials = response.reviewedImages;
           if (response?.creativeMemory) draft.creativeMemory = parseCreativeMemory(response.creativeMemory);
           if (Array.isArray(response?.videoEvidence)) {
@@ -1695,13 +1786,12 @@ export default defineContentScript({
               }
             }
           }
-          if (sequence !== state.reviewSequence) return;
           const current = await currentDraft(draft);
           if (response?.bindingId && response.bindingId !== (await loadCompanionSettings(browser.storage)).bindingId) {
             throw new Error("账号已变化，请重新检测。");
           }
-          if (!matchesSelection(draft) || draftIdentity(current) !== draftIdentity(draft)) {
-            if (sequence === state.reviewSequence) render(current, reviewDraft(current, state.settings), null, "输入或素材已变化，请重新审阅。", false);
+          if (draftIdentity(current) !== draftIdentity(draft)) {
+            failTask("输入或素材已变化（检测期间有更新），请重新审阅该节点。");
             return;
           }
           const responseDiagnostics =
@@ -1714,25 +1804,29 @@ export default defineContentScript({
                   timedOut: false
                 }
               : null);
-          if (sequence === state.reviewSequence) {
+          if (state.tasks.has(sequence)) {
             if (response?.ok && response.result) previousReview = { identity: draftIdentity(draft), result: response.result };
-            render(
+            task.status = response?.ok ? "done" : "error";
+            updateTask(sequence, response?.ok ? "done" : "error");
+            renderTask(sequence, () => render(
               draft,
-              local,
+              taskLocal,
               response?.ok ? response.result || null : null,
               response?.error || "",
               prepareImages,
               !response?.skipped,
               responseDiagnostics
-            );
-            body.scrollTop = 0;
-            if (response?.ok && response.result) showFeedback(draft, response, sequence);
+            ));
+            task.container.scrollTop = 0;
+            if (response?.ok && response.result) renderTask(sequence, () => showFeedback(draft, response, sequence));
           }
         } catch (error) {
-          if (sequence === state.reviewSequence) {
-            render(
+          if (state.tasks.has(sequence)) {
+            task.status = "error";
+            updateTask(sequence, "error");
+            renderTask(sequence, () => render(
               draft,
-              local,
+              taskLocal,
               null,
               error instanceof Error ? error.message : String(error),
               prepareImages,
@@ -1752,30 +1846,19 @@ export default defineContentScript({
                   error instanceof Error ? error.message : String(error)
                 )
               }
-            );
+            ));
           }
         } finally {
-          if (sequence === state.reviewSequence && state.pendingTimer) {
-            clearInterval(state.pendingTimer);
-            state.pendingTimer = null;
-          }
-          if (sequence === state.reviewSequence) detectButton.disabled = false;
+          if (task.timer) clearInterval(task.timer);
         }
       }
 
       function closePanel() {
         selectionObserver.disconnect();
-        previousReview = null;
         reviewStage = "";
-        detectButton.disabled = false;
         panel.classList.add("hidden");
-        body.replaceChildren();
         state.lastDraft = null;
-        state.reviewSequence++;
-        if (state.pendingTimer) {
-          clearInterval(state.pendingTimer);
-          state.pendingTimer = null;
-        }
+        state.previewSequence++;
       }
 
       function loadLauncherPosition() {

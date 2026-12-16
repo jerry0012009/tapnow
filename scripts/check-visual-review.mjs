@@ -20,7 +20,7 @@ export async function runReview({ extensionDir = path.join(root, ".output/compan
   canvasId: canvas = "00000000-0000-4000-8000-000000000139", nodeId = "image-target",
   nodeType = "image", nodeText = "", upstreamText, video = false, referenceVideoCount = 0,
   image, additionalOutputs = [], referenceImage, referenceImages = referenceImage ? [referenceImage] : [], prompt, feedback, account = "fixture", request, settings = {},
-  beforeReview, beforeFeedback, afterReview, timeout = 690_000 }) {
+  beforeReview, duringReview, beforeFeedback, afterReview, timeout = 690_000 }) {
   assert.match(canvas, /^[0-9a-f-]{36}$/i);
   assert.match(nodeId, /^[\w-]+$/);
   const extension = path.resolve(extensionDir);
@@ -91,10 +91,12 @@ export async function runReview({ extensionDir = path.join(root, ".output/compan
     await page.locator(".launcher").click();
     if (beforeReview) await beforeReview(controls);
     await page.locator(".detect").click();
-    await page.locator(".llm").waitFor({ timeout });
+    if (duringReview) await duringReview(controls);
+    const activeTask = page.locator(".review-task:not([hidden])");
+    await activeTask.locator(".llm").waitFor({ timeout });
     if (transportError) throw transportError;
-    const summary = await page.locator(".llm").innerText();
-    const suggestions = await page.locator(".suggestion").allInnerTexts();
+    const summary = await activeTask.locator(".llm").innerText();
+    const suggestions = await activeTask.locator(".suggestion").allInnerTexts();
     if (beforeFeedback) await beforeFeedback(controls);
     let feedbackResult = "";
     if (feedback !== undefined) {

@@ -42,7 +42,7 @@ async function fixture(t, version) {
   return { file, previous, stage, json };
 }
 
-for (const version of ["0.1.36", "0.1.37", "0.1.38", "0.1.39"]) {
+for (const version of ["0.1.36", "0.1.37", "0.1.38", "0.1.39", "0.1.40"]) {
   test(`${version} publishes only Companion and the catalog, with the verified previous Backup`, async t => {
     const { file, stage } = await fixture(t, version);
     const archive = `tapnow-companion-${version}-chrome.zip`;
@@ -85,12 +85,12 @@ async function checkDrift(t, version) {
 }
 
 test("normal dual releases keep both current ZIPs and exclude unrelated files", async t => {
-  const { file, stage } = await fixture(t, "0.1.40");
+  const { file, stage } = await fixture(t, "0.1.41");
   fs.writeFileSync(file("releases/unrelated-chrome.zip"), "old");
   stage();
   assert.deepEqual(fs.readdirSync(file("runtime-release")).sort(), ["runtime-channel.json",
-    "tapnow-backup-0.1.40-chrome.zip", "tapnow-companion-0.1.40-chrome.zip"]);
+    "tapnow-backup-0.1.41-chrome.zip", "tapnow-companion-0.1.41-chrome.zip"]);
   const { packages } = JSON.parse(fs.readFileSync(file("runtime-release/runtime-channel.json")));
-  assert.equal(packages.backup.version, "0.1.40");
-  assert.equal(packages.companion.version, "0.1.40");
+  assert.equal(packages.backup.version, "0.1.41");
+  assert.equal(packages.companion.version, "0.1.41");
 });

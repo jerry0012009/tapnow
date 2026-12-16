@@ -88,7 +88,6 @@ async function switchNode(page) {
     old.after(next);
   });
   await page.locator(".panel").waitFor({ state: "hidden" });
-  assert.equal(await page.locator(".suggestion,.feedback,.llm").count(), 0);
 }
 
 let finalCalls = 0;
@@ -113,19 +112,27 @@ const text = await runReview({ ...textNode,
     assert.deepEqual(task.image_materials, []);
     assert.equal(final.text.format.name, "tapnow_review");
     assert.equal(final.text.format.strict, true);
-    assert.equal(await page.locator(".body > :first-child").getAttribute("class"), "llm");
-    assert.equal(await page.locator(".suggestion").first().innerText(), suggestion);
+    const activeTask = page.locator(".review-task:not([hidden])");
+    assert.equal(await activeTask.locator(".llm").getAttribute("class"), "llm");
+    assert.equal(await activeTask.locator(".suggestion").first().innerText(), suggestion);
     await page.screenshot({ path: path.join(output, "text.png") });
     await page.locator(".detect").click();
-    await page.locator(".llm").getByText("调用失败").waitFor();
+    await page.locator(".review-task:not([hidden]) .llm").getByText("调用失败").waitFor();
     assert.equal(finalCalls, 2);
-    assert.match(await page.locator(".body").innerText(), /上次成功审阅/);
-    assert.doesNotMatch(await page.locator(".body").innerText(), /未发现问题/);
-    assert.equal(await page.locator(".suggestion").first().innerText(), suggestion);
+    const activeBody = page.locator(".review-task:visible");
+    assert.match(await activeBody.innerText(), /上次成功审阅/);
+    assert.doesNotMatch(await activeBody.innerText(), /未发现问题/);
+    assert.equal(await activeBody.locator(".suggestion").first().innerText(), suggestion);
     await switchNode(page);
     await page.locator(".launcher").click();
     await page.locator(".prompt").getByText("新节点的目标").waitFor();
-    assert.doesNotMatch(await page.locator(".body").innerText(), /固定机位与跟拍/);
+    assert.doesNotMatch(await page.locator(".body:not([hidden])").innerText(), /固定机位与跟拍/);
+  },
+  afterReview: async ({ page }) => {
+    await page.locator(".review-tabs button").nth(1).waitFor();
+    await page.locator(".review-tabs button").first().getByText("已完成").waitFor();
+    await page.locator(".review-tabs button").nth(1).getByText("已完成").waitFor();
+    assert.match(await page.locator(".review-tabs").innerText(), /text-original[\s\S]*text-new/);
   } });
 assert.equal(text.requests.filter(call => call.body?.metadata?.acu_tapnow === "feedback_v1").length, 0);
 
@@ -176,9 +183,10 @@ const feedback = await runReview({ ...options, image,
     await page.locator(".panel").waitFor({ state: "hidden" });
     await page.locator(".launcher").click();
     await page.locator(".prompt").getByText("新节点的目标").waitFor();
-    assert.equal(requests.at(-1).method, "GET");
+    assert(requests.some(request => request.method === "POST" && request.body?.metadata?.acu_tapnow === "feedback_v1"),
+      `feedback already submitted from its review remains bound after navigation: ${JSON.stringify(requests.map(r => [r.method,r.path,r.body?.metadata?.acu_tapnow]))}`);
   } });
-assert.equal(feedback.requests.filter(call => call.body?.metadata?.acu_tapnow === "feedback_v1").length, 0);
+assert.equal(feedback.requests.filter(call => call.body?.metadata?.acu_tapnow === "feedback_v1").length, 1);
 
 let activePage;
 const edited = await runReview({ ...options, nodeType: "text", nodeId: "text-original",
@@ -202,11 +210,62 @@ const changing = await runReview({ ...options, nodeType: "text", nodeId: "text-o
       await activePage.locator(".detect").click();
     }
     return request(...args);
+  },
+  afterReview: async ({ page }) => {
+    await page.locator(".review-tabs button").nth(1).waitFor();
+    await page.locator(".review-tabs button").first().getByText("已完成").waitFor();
+    await page.locator(".review-tabs button").nth(1).getByText("已完成").waitFor();
+    assert.match(await page.locator(".review-tabs").innerText(), /text-original[\s\S]*text-new/);
   } });
 const finals = changing.requests.filter(call => call.path.endsWith("responses"));
-assert.equal(finals.length, 1);
-const selected = JSON.parse(finals[0].body.input[0].content[0].text);
-assert.equal(selected.node_id, "text-new");
-assert.equal(selected.prompt, "新节点的目标");
-assert.equal(finals[0].body.metadata.acu_tapnow_learn, "prompt_v1");
-console.log("PASS MV3: backup and settings on both sites, no generic copilot, trusted text-only final, manual retry, selection and feedback isolation");
+assert.equal(finals.length, 2);
+const reviewedNodes = finals.map(final => JSON.parse(final.body.input[0].content[0].text));
+assert.deepEqual(new Set(reviewedNodes.map(review => review.node_id)), new Set(["text-original", "text-new"]));
+assert.deepEqual(reviewedNodes.map(review => review.prompt).sort(), ["另一个阶段的检测目标", prompt].sort());
+assert(finals.every(final => final.body.metadata.acu_tapnow_learn === "prompt_v1"));
+
+let releaseFirst;
+let finalReviewCount = 0;
+const parallel = await runReview({ ...textNode,
+  request: async (method, endpoint, body) => {
+    if (endpoint.endsWith("/creative-assist")) return request(method, endpoint, body);
+    if (endpoint.endsWith("/responses") && body.metadata?.acu_tapnow_learn === "prompt_v1") {
+      if (++finalReviewCount === 1) return new Promise(resolve => { releaseFirst = () => resolve({ status: 200,
+        headers: { "X-ACU-TapNow-Feedback": "gyz_v1" }, body: { output_text: JSON.stringify({ ...answer, summary: "旧节点独立审阅完成" }) } }); });
+      return { status: 200, headers: { "X-ACU-TapNow-Feedback": "gyz_v1" }, body: { output_text: JSON.stringify({ ...answer, summary: "新节点独立审阅完成" }) } };
+    }
+    return request(method, endpoint, body);
+  },
+  duringReview: async ({ page }) => {
+    await page.waitForFunction(() => document.querySelectorAll(".react-flow__node").length === 1);
+    const started = Date.now();
+    while (!releaseFirst && Date.now() - started < 10_000) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(typeof releaseFirst, "function", "first review reached its pending response");
+    await page.evaluate(() => {
+      const old = document.querySelector(".react-flow__node.selected");
+      const next = old.cloneNode(true);
+      next.dataset.id = "text-parallel";
+      next.querySelector("textarea").value = "新并行任务目标";
+      old.classList.remove("selected"); old.after(next);
+    });
+    await page.locator(".panel").waitFor({ state: "hidden" });
+    await page.locator(".launcher").click();
+    await page.locator(".prompt").getByText("新并行任务目标").waitFor();
+    await page.locator(".detect").click();
+    await page.locator(".review-tabs button").nth(1).waitFor();
+    await page.locator(".review-task:not([hidden]) .llm .context").getByText("新节点独立审阅完成").waitFor();
+    assert.match(await page.locator(".review-tabs").innerText(), /检查中/);
+  },
+  afterReview: async ({ page }) => {
+    assert.equal(await page.locator(".review-tabs button").count(), 2);
+    releaseFirst();
+    await page.locator(".review-tabs button").first().getByText("已完成").waitFor();
+    await page.locator(".review-tabs button").first().click();
+    await page.locator(".review-task:not([hidden]) .llm .context").getByText("旧节点独立审阅完成").waitFor();
+    await page.locator(".review-tabs button").nth(1).click();
+    await page.locator(".review-task:not([hidden]) .llm .context").getByText("新节点独立审阅完成").waitFor();
+    await page.screenshot({ path: path.join(output, "parallel-review-tabs.png") });
+  }
+});
+assert.equal(parallel.requests.filter(call => call.path.endsWith("/responses")).length, 2);
+console.log("PASS MV3: backup/settings, selection and feedback isolation, independent parallel node review tasks");
