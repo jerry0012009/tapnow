@@ -40,7 +40,7 @@ const response = await new Promise((resolve, reject) => {
 });
 assert.equal(response.ok, true, response.error);
 assert.equal(calls, 1);
-assert.equal(captured.model, "gpt-6.1-sol");
+assert.equal(captured.model, "gpt-6.3-astra");
 assert.ok(JSON.stringify(captured).includes("data:image/png;base64,AAAA"), "images must be included by default");
 assert.equal(sync.llmEnabled, true);
 assert.equal(sync.llmIncludeImages, true);

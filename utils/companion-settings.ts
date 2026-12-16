@@ -31,9 +31,7 @@ export async function loadCompanionSettings(
     const update = {
       llmEnabled: saved.llmEnabled !== false,
       llmIncludeImages: saved.llmIncludeImages !== false,
-      llmModel: !saved.llmModel || saved.llmModel === "gpt-5.6-luna"
-        ? DEFAULT_SETTINGS.llmModel
-        : saved.llmModel
+      llmModel: saved.llmModel || DEFAULT_SETTINGS.llmModel
     };
     Object.assign(saved, update);
     await storage.sync.set(update);

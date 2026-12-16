@@ -6,6 +6,7 @@ import { createIcons, SlidersHorizontal, ShieldCheck, Link2, Save, Maximize2, Pa
 import "../../viewer/acu-theme.css";
 import "../../utils/acu-popup.css";
 import {
+  ASTRA,
   normalizeSettings,
   type ReviewSettings
 } from "../../utils/reviewer";
@@ -50,7 +51,7 @@ app.innerHTML = `
     <label class="field-label" for="llmProtocol">接口协议</label>
     <select id="llmProtocol"><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select>
     <label class="field-label" for="llmModel">模型</label>
-    <input id="llmModel" type="text" placeholder="gpt-6.1-sol">
+    <input id="llmModel" type="text" placeholder="${ASTRA}">
     <label class="field-label" for="llmBaseUrl">API Base URL</label>
     <input id="llmBaseUrl" type="text" placeholder="https://api.acucompute.com/v1">
     <label class="field-label" for="apiKey">API Key</label>

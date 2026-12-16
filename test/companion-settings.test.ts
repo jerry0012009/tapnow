@@ -14,7 +14,7 @@ function storage(sync: Record<string, unknown> = {}, local: Record<string, unkno
 test("new installs are ready for image LLM review with the bundled trial key", async () => {
   const store = storage();
   const result = await loadCompanionSettings(store, "fixture-trial-key");
-  assert.equal(result.settings.llmModel, "gpt-6.1-sol");
+  assert.equal(result.settings.llmModel, "gpt-6.3-astra");
   assert.equal(result.settings.llmEnabled, true);
   assert.equal(result.settings.llmIncludeImages, true);
   assert.equal(result.apiKey, "fixture-trial-key");
@@ -24,10 +24,10 @@ test("new installs are ready for image LLM review with the bundled trial key", a
   assert.equal(normalizeSettings().llmIncludeImages, true);
 });
 
-test("upgrade keeps image and LLM opt-outs and migrates the previous default model", async () => {
+test("upgrade keeps image and LLM opt-outs and the saved model", async () => {
   const store = storage({ llmModel: "gpt-5.6-luna", llmEnabled: false, llmIncludeImages: false });
   const result = await loadCompanionSettings(store, "fixture-trial-key");
-  assert.equal(result.settings.llmModel, "gpt-6.1-sol");
+  assert.equal(result.settings.llmModel, "gpt-5.6-luna");
   assert.equal(result.settings.llmEnabled, false);
   assert.equal(result.settings.llmIncludeImages, false);
 });

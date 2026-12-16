@@ -150,8 +150,8 @@ async function checkVisualReview() {
       if (feedbackCalls === 1) return { status: 503, body: {} };
       return { status: 200, headers: accepted, body: { output_text: "收到" } };
     }
-    const facts = body.input[0].content.at(-1).image_url === url(red) ? "结果图为红色" : "结果图为蓝色";
-    return { status: 200, headers: reviewed, body: { output_text: body.text ? assistant : facts } };
+    assert.equal(body.text.format.name, "tapnow_review");
+    return { status: 200, headers: reviewed, body: { output_text: assistant } };
   }
   const options = { image: red, referenceImage: blue, prompt, request, timeout: 40_000 };
   // Only shorten the recall deadline in this isolated worker. Observe the actual
@@ -186,14 +186,14 @@ async function checkVisualReview() {
       },
       afterReview: async ({ page, worker }) => {
         assert.deepEqual(await worker.evaluate(() => self.recallProbe), {
-          deadlines: [team ? 190_000 : 48_000], started: Number(team), cleared: Number(team)
+          deadlines: team ? [190_000] : [], started: 1, cleared: 1
         });
-        assert.match(await page.locator(".body").innerText(), team ? /本次未使用 GYZ 团队经验/ : /经验召回暂不可用/);
+        if (team) assert.match(await page.locator(".body").innerText(), /本次未使用 GYZ 团队经验/);
         assert.equal(await page.locator(".memory-evidence").count(), 0);
       }
     });
-    assert.equal(recallTimeout.requests.length, team ? 4 : 3);
-    assert.equal(recallTimeout.requests.at(-1).body.model, team ? capability.model : "gpt-6.1-sol");
+    assert.equal(recallTimeout.requests.length, team ? 3 : 2);
+    assert.equal(recallTimeout.requests.at(-1).body.model, capability.model);
     assert.ok(!JSON.stringify(recallTimeout.requests.at(-1).body).includes(quote));
     assert.match(recallTimeout.summary, /主体偏红/);
   }
@@ -201,7 +201,7 @@ async function checkVisualReview() {
   assert.equal(empty.requests.length, 0);
   assert.match(empty.summary, /没有足够的可审内容/);
   const short = await runReview({ ...options, image: null, prompt: "?" });
-  assert.equal(short.requests.length, 4);
+  assert.equal(short.requests.length, 3);
   assert.ok(short.requests.at(-1).body.input[0].content[1].image_url === url(blue));
   const first = await runReview({ ...options, feedback, afterReview: async ({ page, requests, worker }) => {
     const form = page.locator(".feedback");
@@ -213,14 +213,14 @@ async function checkVisualReview() {
     assert.ok(debug.request.requestBytes > 0 && debug.request.requestBytes < debug.request.budget.requestBytes);
     assert.equal(debug.request.budget.contextTextChars, 200_000);
     assert.match(await form.innerText(), /503/);
-    assert.equal(requests.length, 6);
+    assert.equal(requests.length, 5);
     await form.getByText("重试提交").click();
     await form.getByText(/已提交评估/).waitFor();
     assert.equal(await form.locator("[type=submit]").isDisabled(), true);
     await form.locator("textarea").fill("不好");
     await form.getByText("更新反馈").click();
     await form.getByText(/已提交评估/).waitFor();
-    assert.equal(requests.length, 10);
+    assert.equal(requests.length, 9);
     await page.locator(".memory-evidence summary").click();
     assert.match(await page.locator(".memory-evidence").innerText(), new RegExp(quote));
     const storage = await worker.evaluate(async () => [await chrome.storage.local.get(null), await chrome.storage.sync.get(null)]);
@@ -234,8 +234,9 @@ async function checkVisualReview() {
   } });
   assert.ok(first.suggestions.some(value => value.includes("压暗背景，保留主体原色")));
   assert.equal(first.requests.filter(call => call.method === "GET").length, 4);
-  const [observation, recall, review, failed, retry, update] = first.requests.filter(call => call.method === "POST");
-  for (const call of [observation, review, failed, retry, update]) {
+  const [recall, review, failed, retry, update] = first.requests.filter(call => call.method === "POST");
+  assert.equal(first.requests.filter(call => call.body?.text).length, 1);
+  for (const call of [review, failed, retry, update]) {
     assert.equal(call.body.model, "gpt-6.3-astra");
     assert.equal(call.body.reasoning.effort, "high");
     assert.equal(call.body.stream, false);
@@ -244,16 +245,15 @@ async function checkVisualReview() {
     assert.equal(call.body.metadata.acu_review_id, review.body.metadata.acu_review_id);
     assert.deepEqual(call.body.input[0], review.body.input[0]);
   }
-  assert.equal(observation.body.metadata.acu_tapnow, "review_v1");
   assert.equal(review.body.metadata.acu_tapnow, "review_v1");
   assert.equal(review.body.metadata.acu_tapnow_learn, "prompt_v1");
-  for (const call of [observation, failed, retry, update]) assert.ok(!("acu_tapnow_learn" in call.body.metadata));
+  for (const call of [failed, retry, update]) assert.ok(!("acu_tapnow_learn" in call.body.metadata));
   assert.equal(recall.body.prompt, prompt);
   assert.ok(recall.body.context.startsWith("[ACU TapNow v1]\n"));
-  assert.match(recall.body.context, /结果图为红色/);
+  assert.doesNotMatch(recall.body.context, /结果图为红色|visual_observations/);
   assert.ok(!recall.body.context.includes("base64"));
   assert.ok(review.body.instructions.includes(quote));
-  assert.match(review.body.instructions, /改提示词.*先修素材.*哪张参考图哪个局部/);
+  assert.match(review.body.instructions, /只用原参考图重生成.*基于当前结果局改.*先修素材.*哪张参考图哪个局部/);
   const [task, ref, output] = review.body.input[0].content;
   const draft = JSON.parse(task.text);
   assert.equal(draft.prompt, prompt);
@@ -272,11 +272,11 @@ async function checkVisualReview() {
   const next = await runReview({ ...options, image: blue, feedback,
     beforeFeedback: ({ current }) => { current.image = red; } });
   assert.match(next.feedbackResult, /已变化/);
-  assert.equal(next.requests.length, 4);
-  assert.match(next.requests[2].body.context, /结果图为蓝色/);
-  const nextTask = JSON.parse(next.requests[3].body.input[0].content[0].text);
+  assert.equal(next.requests.length, 3);
+  assert.equal(next.requests[2].body.input[0].content.at(-1).image_url, url(blue));
+  const nextTask = JSON.parse(next.requests[2].body.input[0].content[0].text);
   assert.notEqual(nextTask.image_materials[1].version, draft.image_materials[1].version);
-  assert.notEqual(next.requests[3].body.metadata.acu_review_id, review.body.metadata.acu_review_id);
+  assert.notEqual(next.requests[2].body.metadata.acu_review_id, review.body.metadata.acu_review_id);
 
   const disabled = await runReview({ ...options, settings: { llmIncludeImages: false } });
   assert.equal(disabled.requests.length, 3);
@@ -287,7 +287,7 @@ async function checkVisualReview() {
   assert.doesNotMatch(JSON.stringify(disabled.requests), /data:image|files\.tapnow|input_image/);
   const legacy = await runReview({ ...options, request: async (...args) => ({ ...await request(...args), headers: {} }),
     afterReview: async ({ page }) => assert.equal(await page.locator(".feedback").count(), 0) });
-  assert.equal(legacy.requests.length, 4);
+  assert.equal(legacy.requests.length, 3);
   const broken = await runReview({ ...options, beforeReview: ({ current }) => { current.failImage = true; } });
   assert.equal(broken.requests.filter(call => call.method === "POST").length, 0);
   assert.match(broken.summary, /原图读取失败/);
@@ -295,7 +295,8 @@ async function checkVisualReview() {
     ? { status: 200, body: { version: 1, team: null, canWrite: false } } : request(method, ...args);
   const mixed = { ...options, image: null, referenceImages: [blue, red],
     beforeReview: ({ current }) => { current.failedPath = "/reference-2"; } };
-  const partial = await runReview({ ...mixed, request: ordinaryRequest,
+  const sol = { llmModel: "gpt-6.1-sol" };
+  const partial = await runReview({ ...mixed, settings: sol, request: ordinaryRequest,
     afterReview: async ({ page }) => assert.match(await page.locator(".notice").allInnerTexts().then(items => items.join("")), /image-2.*未发送/) });
   const partialCalls = partial.requests.filter(call => call.path === "/v1/responses");
   assert.equal(partialCalls.length, 1);
@@ -305,21 +306,23 @@ async function checkVisualReview() {
   const teamPartial = await runReview(mixed);
   assert.match(teamPartial.summary, /image-2 原图读取失败/);
   assert.equal(teamPartial.requests.filter(call => call.method === "POST").length, 0);
-  const ordinary = await runReview({ ...options, request: async (method, ...args) => method === "GET"
+  const ordinary = await runReview({ ...options, settings: sol, request: async (method, ...args) => method === "GET"
     ? { status: 200, body: { ...capability, team: "other" } } : request(method, ...args),
     afterReview: async ({ page }) => assert.match(await page.locator(".body").innerText(), /已有结果未发送/) });
-  assert.equal(ordinary.requests.length, 3);
-  assert.equal(ordinary.requests[2].body.model, "gpt-6.1-sol");
-  assert.ok(!ordinary.requests[2].body.reasoning);
+  assert.equal(ordinary.requests.length, 2);
+  assert.equal(ordinary.requests[1].body.model, "gpt-6.1-sol");
+  assert.ok(!ordinary.requests[1].body.reasoning);
   assert.ok(!JSON.stringify(ordinary.requests).includes(url(red)));
   const unavailable = await runReview({ ...options, request: async (method, ...args) => method === "GET"
     ? { status: 503, body: {} } : request(method, ...args),
     afterReview: async ({ page }) => assert.match(await page.locator(".body").innerText(), /团队权限核验失败.*普通设置/) });
-  assert.equal(unavailable.requests[2].body.model, "gpt-6.1-sol");
-  assert.ok(!JSON.stringify(unavailable.requests).includes(url(red)));
+  assert.equal(unavailable.requests.length, 2);
+  assert.equal(unavailable.requests[1].body.model, capability.model);
+  assert.equal(unavailable.requests[1].body.metadata, undefined);
+  assert.equal(unavailable.requests[1].body.input[0].content.at(-1).image_url, url(red));
   const large = Buffer.concat([red, Buffer.alloc(7_700_000)]);
   const oversizedReferences = { ...options, image: null, referenceImages: [large, large, blue] };
-  const budgeted = await runReview({ ...oversizedReferences, request: ordinaryRequest,
+  const budgeted = await runReview({ ...oversizedReferences, settings: sol, request: ordinaryRequest,
     afterReview: async ({ page }) => assert.match(await page.locator(".body").innerText(), /image-2.*预算.*未发送/) });
   const budgetCalls = budgeted.requests.filter(call => call.path === "/v1/responses");
   assert.equal(budgetCalls.length, 1);
@@ -331,19 +334,19 @@ async function checkVisualReview() {
   assert.match(teamOverBudget.summary, /超过审阅上限/);
   assert.equal(teamOverBudget.requests.filter(call => call.method === "POST").length, 0);
   const overflow = { ...options, image: large, additionalOutputs: [large] };
-  const ordinaryLarge = await runReview({ ...overflow, request: async (method, ...args) => method === "GET"
+  const ordinaryLarge = await runReview({ ...overflow, settings: sol, request: async (method, ...args) => method === "GET"
     ? { status: 200, body: { version: 1, team: null, canWrite: false } } : request(method, ...args) });
-  assert.equal(ordinaryLarge.requests.length, 3);
-  assert.deepEqual(ordinaryLarge.requests[2].body.input[0].content.filter(part => part.type === "input_image").map(part => part.image_url), [url(blue)]);
+  assert.equal(ordinaryLarge.requests.length, 2);
+  assert.deepEqual(ordinaryLarge.requests[1].body.input[0].content.filter(part => part.type === "input_image").map(part => part.image_url), [url(blue)]);
   const teamLarge = await runReview(overflow);
   assert.match(teamLarge.summary, /超过审阅上限/);
   assert.equal(teamLarge.requests.filter(call => call.method === "POST").length, 0);
   const readOnly = await runReview({ ...options, image: null, referenceImages: [red, blue], request: async (method, ...args) => method === "GET"
     ? { status: 200, body: { ...capability, canWrite: false } } : request(method, ...args),
     afterReview: async ({ page }) => assert.equal(await page.locator(".feedback").count(), 0) });
-  assert.equal(readOnly.requests[3].body.model, capability.model);
-  assert.ok(!readOnly.requests[3].body.metadata.acu_tapnow_learn);
-  assert.deepEqual(readOnly.requests[3].body.input[0].content.slice(1).map(item => item.image_url), [url(red), url(blue)]);
+  assert.equal(readOnly.requests[2].body.model, capability.model);
+  assert.ok(!readOnly.requests[2].body.metadata.acu_tapnow_learn);
+  assert.deepEqual(readOnly.requests[2].body.input[0].content.slice(1).map(item => item.image_url), [url(red), url(blue)]);
   let canWrite = true;
   const revoked = await runReview({ ...options, feedback, beforeFeedback: () => { canWrite = false; },
     request: async (method, ...args) => method === "GET" ? { status: 200, body: { ...capability, canWrite } } : request(method, ...args) });
@@ -352,7 +355,7 @@ async function checkVisualReview() {
   const switched = await runReview({ ...options, feedback,
     beforeFeedback: ({ worker }) => worker.evaluate(() => chrome.storage.local.set({ apiKey: "fixture-another-account" })) });
   assert.match(switched.feedbackResult, /账号已变化/);
-  assert.equal(switched.requests.length, 4);
+  assert.equal(switched.requests.length, 3);
   const noReceipt = await runReview({ ...options, feedback, request: async (method, path, body) =>
     body?.metadata?.acu_tapnow === "feedback_v1" ? { status: 200, body: { output_text: "已学会" } } : request(method, path, body) });
   assert.match(noReceipt.feedbackResult, /未收到团队反馈提交回执/);

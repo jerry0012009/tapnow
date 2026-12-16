@@ -28,8 +28,10 @@ export async function connectRuntime(edition: "backup" | "companion", runtime: N
   const saved = await storage.get(["runtimePendingReceipt", "runtimeConnection", "runtimeBackupGrant", "runtimeBackupVersion", "apiKey"]);
   const pending = saved.runtimePendingReceipt;
   const previous = edition === "companion" ? saved.runtimeConnection : { version: saved.runtimeBackupVersion, grant: saved.runtimeBackupGrant };
+  if (edition === "companion" && !explicit && saved.apiKey && !previous) return false;
   const valid = previous?.version === version && receipt.test(previous?.grant);
   const managed = edition === "companion" && previous?.managed === true;
+  const canRestore = managed && receipt.test(previous.grant);
   const acknowledge = (grant: string) => send(runtime, edition === "companion" ? { action: "commit", grant } : { action: "ack", grant, success: true });
   if (valid && pending?.version === version && pending.grant === previous.grant && (managed || edition === "backup")) {
     try {
@@ -40,17 +42,18 @@ export async function connectRuntime(edition: "backup" | "companion", runtime: N
     } catch { /* A restart or a new explicit pairing may supersede this receipt. */ }
   }
   const reply = edition === "companion"
-    ? await send(runtime, { action: explicit ? "pair" : "restore", ...(!explicit && valid && managed ? { grant: previous.grant } : {}) })
+    ? await send(runtime, { action: explicit ? "pair" : "restore", ...(!explicit && canRestore ? { grant: previous.grant } : {}) })
     : await send(runtime, { action: "connect" });
   if (typeof reply.grant !== "string" || !receipt.test(reply.grant)) throw new Error("接入回复无效，请更新 ACU Runtime。");
   const grant = reply.grant;
   if (reply.confirmed) {
     if (reply.config != null || reply.apiKey != null) throw new Error("接入回复无效，请更新 ACU Runtime。");
-    if (!valid || previous.grant !== grant || (edition === "companion" && !managed)) throw new Error("请点击连接，使用 Runtime 当前账号。");
+    if (!(edition === "companion" ? canRestore : valid) || previous.grant !== grant) throw new Error("请点击连接，使用 Runtime 当前账号。");
     if (managed && JSON.stringify(parseRuntimeSettings(previous.settings)) !== JSON.stringify(parseRuntimeSettings(reply.settings))) {
       throw new Error("模型配置已改变，请点击连接。");
     }
-    if (pending) await storage.set({ runtimePendingReceipt: null });
+    if (managed && !valid) await storage.set({ runtimeConnection: { ...previous, version }, runtimePendingReceipt: null });
+    else if (pending) await storage.set({ runtimePendingReceipt: null });
     return;
   }
   try {
@@ -76,8 +79,15 @@ export async function connectRuntime(edition: "backup" | "companion", runtime: N
   await storage.set({ runtimePendingReceipt: null });
 }
 
+export class RuntimeConnectionError extends Error {
+  get identityChanged() { return /账号|登录|Key|配对|连接已改变|重新加载|模型配置|授权已过期/i.test(this.message); }
+}
+
 export function runtimeTransport(runtime: NativeAPI, grant: string, base: string) {
-  const request = async (call: object) => (await send(runtime, { action: "request", grant, call })).result;
+  const request = async (call: object) => {
+    try { return (await send(runtime, { action: "request", grant, call })).result; }
+    catch (error) { throw new RuntimeConnectionError(error instanceof Error ? error.message : "Runtime 连接失败"); }
+  };
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
     if (!url.startsWith(`${base}/`)) throw new Error("Runtime 地址已改变，请点击连接。");

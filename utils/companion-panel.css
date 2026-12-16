@@ -26,6 +26,7 @@
 .issue.allow { border-left-color: var(--acu-success); background: #1b2a26; }
 .issue strong { display: block; margin-bottom: 5px; font-weight: 600; }
 .suggestion { color: var(--acu-text); margin: 12px 0; padding-left: 10px; border-left: 2px solid var(--acu-accent); font-size: 13px; line-height: 1.75; white-space: pre-wrap; }
+.suggestion .replacement { padding: 8px; background: var(--acu-accent-soft); white-space: pre-wrap; user-select: all; overflow-wrap: anywhere; }
 .llm .label { margin-top: 0; }
 .llm .context { color: var(--acu-text); max-height: none; font-size: 13px; }
 .feedback-anchor { margin-bottom: 16px; }

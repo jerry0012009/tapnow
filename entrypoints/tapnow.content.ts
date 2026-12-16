@@ -1,4 +1,4 @@
-import { browser } from "wxt/browser";
+import { browser, type Browser } from "wxt/browser";
 import { createElement, GripVertical, RotateCcw, X, ScanLine, Sparkles, Send } from "lucide";
 import { digest, draftIdentity, type ReviewTicket } from "../utils/visual-review";
 import { prepareOriginal, type CapturedImage } from "../utils/review-image";
@@ -58,6 +58,7 @@ import {
 } from "../utils/limits";
 
 interface LlmResponse {
+  reviewedImages?: ReviewDraft["imageMaterials"];
   ticket?: ReviewTicket;
   feedbackNotice?: string;
   creativeMemory?: ReviewDraft["creativeMemory"];
@@ -75,6 +76,8 @@ interface LlmResponse {
   error?: string;
   diagnostics?: LlmRequestDiagnostics;
   result?: {
+    astra?: boolean;
+    timings?: { connectionMs: number; permissionMs: number; recallMs: number; modelMs: number; totalMs: number };
     teamReview?: boolean;
     outputSent?: boolean;
     decision: "allow" | "warn" | "block";
@@ -1144,13 +1147,14 @@ export default defineContentScript({
       }
 
       async function prepareDraftImages(
-        draft: ReviewDraft
+        draft: ReviewDraft, previewSequence?: number
       ): Promise<ReviewDraft> {
         if (!draft.imageMaterials?.length) return draft;
         const imageMaterials = [];
         let { imageOverflow, outputOverflow } = draft;
         let chars = 0;
         for (const image of draft.imageMaterials) {
+          if (previewSequence !== undefined && previewSequence !== state.reviewSequence) return draft;
           const captured = image.dataUrl ? { dataUrl: image.dataUrl, compression: image.compression,
             sourceUrl: image.captureSourceUrl } : await captureImage(image.url);
           const length = captured.dataUrl?.length || 0;
@@ -1203,14 +1207,18 @@ export default defineContentScript({
                 <strong>${escapeHtml(issue.title)}</strong>
                 <span>${escapeHtml(issue.detail)}</span>
               </div>`).join("");
-        const renderSuggestions = (items: string[]) => [...new Set(items)]
-          .map(item => `<div class="suggestion">${escapeHtml(item)}</div>`).join("");
+        const renderSuggestions = (items: string[]) => items.map(item => {
+          const parts = item.split(/(?:「可粘贴提示」|【可粘贴提示】|\n可粘贴提示)[：:]?\s*/);
+          return `<div class="suggestion">${escapeHtml(parts[0].trim())}${parts.length > 1
+            ? `<div class="label">可粘贴提示</div><div class="replacement">${escapeHtml(parts.slice(1).join("\n").trim())}</div>` : ""}</div>`;
+        }).join("");
+        if (/账号|登录|Key|配对|连接已改变|重新加载/i.test(llmError)) previousReview = null;
         const previous = !llm && previousReview?.identity === draftIdentity(draft) ? previousReview.result : null;
         const advice = llm || previous;
         const outputMode = llm ? llm.outputSent : !llmError && state.settings.llmIncludeImages && hasFocusedOutput(draft);
         const mode = outputMode ? (draft.prompt ? "对照提示词审阅当前结果" : "直接审阅当前结果") : "";
         const llmHtml = llm
-          ? `<div class="llm"><div class="label">${llm.teamReview ? "GYZ 团队审阅" : "LLM 审阅"}${mode ? ` · ${mode}` : ""} · ${escapeHtml(llm.model)}${llm.teamReview ? " · high" : ""}</div><div class="context">${escapeHtml(llm.summary)}</div></div>`
+          ? `<div class="llm"><div class="label">${llm.teamReview ? "GYZ 团队审阅" : "LLM 审阅"}${mode ? ` · ${mode}` : ""} · ${escapeHtml(llm.model)}${llm.astra ? " · high" : ""}</div><div class="context">${escapeHtml(llm.summary)}</div></div>`
           : llmError
             ? `<div class="llm"><div class="label">LLM 审阅</div><div class="issue"><strong>${llmCalled ? "调用失败" : "未发起审阅"}</strong><span>${escapeHtml(llmError)}</span></div></div>`
             : "";
@@ -1227,7 +1235,7 @@ export default defineContentScript({
           draft.imageMaterials?.filter(image => image.dataUrl).length || 0;
         const selectedImageIds = new Set(
           selectPreparedImages((draft.imageMaterials || []).filter(image => state.settings.llmIncludeImages &&
-            (!llm || llm.teamReview || image.role !== "focused-node-output"))).map(
+            (!llm || llm.astra || image.role !== "focused-node-output"))).map(
             ({ image }) => image.materialId
           )
         );
@@ -1252,7 +1260,7 @@ export default defineContentScript({
           .map(image => `${image.materialId} ${image.captureError === "超出图片预算" ? "超出预算" : "读取失败"}，未发送。`)
           .join("");
         const imageNotice = state.settings.llmIncludeImages
-          ? llm ? `已发送 ${payloadStats.sentCount} 张图片。${missingReferences}${draft.imageOverflow && !missingReferences ? "超过数量上限的参考图未发送。" : ""}${(outputImageCount || draft.outputOverflow) && !llm.teamReview ? "当前审阅范围仅含参考图，已有结果未发送，无法评价。" : ""}`
+          ? llm ? `已发送 ${payloadStats.sentCount} 张图片。${missingReferences}${draft.imageOverflow && !missingReferences ? "超过数量上限的参考图未发送。" : ""}${(outputImageCount || draft.outputOverflow) && !llm.astra ? "当前审阅范围仅含参考图，已有结果未发送，无法评价。" : ""}`
             : draft.imageOverflow || draft.outputOverflow ? "图片超出审阅预算，请减少素材后重试。"
             : requestDiagnostics?.phase === "started"
             ? `${reviewStage || "正在请求 LLM 审阅"}，已等待 ${Math.floor(
@@ -1378,6 +1386,8 @@ export default defineContentScript({
               }
         };
 
+        const timings = llm?.timings;
+        const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} 秒`;
         body.innerHTML = `
           ${llmHtml}
           ${previous ? `<div class="label">当前稿件 · 上次成功审阅</div><div class="context">${escapeHtml(previous.summary)}</div>` : ""}
@@ -1386,6 +1396,7 @@ export default defineContentScript({
           ${draft.creativeMemory?.status === "unavailable" ? `<div class="notice">${llm?.teamReview ? "本次未使用 GYZ 团队经验" : "经验召回暂不可用"}，仅依据节点素材审阅。可重新检测。</div>` : ""}
           <div class="notice review-status">${escapeHtml(imageNotice)}</div>
           <div class="feedback-anchor"></div>
+          ${timings ? `<div class="meta review-timing">连接与权限 ${seconds(timings.connectionMs + timings.permissionMs)}${llm?.teamReview && draft.prompt ? ` · 检索 ${seconds(timings.recallMs)}` : ""} · 模型 ${seconds(timings.modelMs)} · 共 ${seconds(timings.totalMs)}</div>` : ""}
           ${local.issues.length ? `<div class="label">本地规则</div>${renderIssues(local.issues)}${renderSuggestions(local.suggestions)}` : ""}
           <div class="meta">画布：${escapeHtml(draft.canvasId || "未识别")}<br>节点：${escapeHtml(draft.nodeId || "未识别")}<br>来源：${escapeHtml(draft.source || "页面")}</div>
           <div class="label">当前输入</div>
@@ -1586,7 +1597,7 @@ export default defineContentScript({
           state.settings.llmIncludeImages &&
           (draft.imageMaterials?.length || 0) > 0
         ) {
-          const preparedDraft = await prepareDraftImages(draft);
+          const preparedDraft = await prepareDraftImages(draft, sequence);
           if (
             sequence === state.reviewSequence &&
             !panel.classList.contains("hidden")
@@ -1658,6 +1669,7 @@ export default defineContentScript({
         try {
           const response = await sendLlmReview(draft, clientRequestId, sequence);
           if (sequence !== state.reviewSequence) return;
+          if (response?.reviewedImages) draft.imageMaterials = response.reviewedImages;
           if (response?.creativeMemory) draft.creativeMemory = parseCreativeMemory(response.creativeMemory);
           if (Array.isArray(response?.videoEvidence)) {
             for (const video of draft.videoMaterials || []) {
@@ -1845,8 +1857,12 @@ export default defineContentScript({
         dock.hidden = !settings.enabled;
       };
       void applySettings();
-      const settingsChanged = (_changes: unknown, area: string) => {
-        if (area === "sync") void applySettings();
+      const settingsChanged = (changes: Record<string, Browser.storage.StorageChange>, area: string) => {
+        const grant = (value: unknown) => (value as { grant?: string } | undefined)?.grant;
+        if (area === "local" && (changes.apiKey || grant(changes.runtimeConnection?.oldValue) !== grant(changes.runtimeConnection?.newValue))) {
+          previousReview = null;
+          void applySettings();
+        } else if (area === "sync") void applySettings();
       };
       browser.storage.onChanged?.addListener(settingsChanged);
       lifecycle.signal.addEventListener("abort", () => browser.storage.onChanged?.removeListener(settingsChanged));
