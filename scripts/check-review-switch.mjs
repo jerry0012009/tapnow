@@ -47,6 +47,7 @@ try {
   let changedSource = false;
   let changedBytes = false;
   let modelStatus = 200;
+  let streamModel = false;
   function hold(stage) {
     const entered = Promise.withResolvers();
     const leave = Promise.withResolvers();
@@ -100,7 +101,10 @@ try {
       bodies.push({ label, draft, images: body.input[0].content.slice(1).map(part => part.image_url) });
       await gates.get("model-" + label)?.();
       if (modelStatus !== 200) return route.fulfill({ status: modelStatus, json: { error: "upstream unavailable" } });
-      return route.fulfill({ json: { output_text: JSON.stringify({ decision: "allow", summary: "结果 " + label, issues: [], suggestions: [] }) } });
+      const response = { output_text: JSON.stringify({ decision: "allow", summary: "结果 " + label, issues: [], suggestions: [] }) };
+      if (streamModel) return route.fulfill({ contentType: "text/event-stream",
+        body: "data: " + JSON.stringify({ type: "response.completed", response }) + "\n\n" });
+      return route.fulfill({ json: response });
     }
     if (url.origin !== origin) return route.abort("blockedbyclient");
     if (url.pathname.startsWith("/api/canvas/")) {
@@ -253,7 +257,8 @@ try {
       Date.now = () => wallClock() + self.reviewClockOffset;
     });
     const advanceReviewClock = ms => worker.evaluate(ms => { self.reviewClockOffset = ms; }, ms);
-    for (const elapsed of [181_000, 299_000]) {
+    streamModel = true;
+    for (const elapsed of [181_000, 299_000, 335_000]) {
       await load();
       model = hold("model-A");
       await detect();
@@ -263,8 +268,24 @@ try {
       await show(0, "结果 A");
       const debug = JSON.parse(await visibleTask.locator(".debug pre").textContent());
       assert.ok(debug.request.durationMs >= elapsed);
+      assert.equal(debug.request.responseMode, "sse");
+      assert.equal(debug.request.terminalEvent, "response.completed");
       await advanceReviewClock(0);
     }
+    streamModel = false;
+
+    await load();
+    const preparation = hold("recall");
+    const timersBeforePreparation = (await worker.evaluate(() => self.modelDeadlines)).length;
+    await detect();
+    await reached(preparation);
+    // Simulate the combined permission, video and recall time at model dispatch.
+    await advanceReviewClock(20_000 + 180_000 + 190_000);
+    preparation.release();
+    await show(0, "结果 A");
+    const shortDeadlines = (await worker.evaluate(() => self.modelDeadlines)).slice(timersBeforePreparation);
+    assert.ok(shortDeadlines.some(ms => ms >= 274_000 && ms <= 275_000));
+    await advanceReviewClock(0);
 
     await load();
     const exhausted = hold("recall");
@@ -288,6 +309,7 @@ try {
     await visibleTask.locator(".llm").getByText(/LLM 请求超时/).waitFor();
     model.release();
     assert.equal(bodies.length, countBeforeDeadline + 1);
-    console.log("PASS: simulated clock reaches 181 and 299 seconds, team exhaustion prevents POST, and model timeout sends no retry");
+    assert.equal(await visibleTask.getByText("结果 A", { exact: true }).count(), 0);
+    console.log("PASS: simulated SSE at 181, 299 and 335 seconds, shortened team budget, exhausted budget and no timeout retry");
   }
 } finally { await context.close(); }

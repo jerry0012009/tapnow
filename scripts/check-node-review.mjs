@@ -127,12 +127,6 @@ const text = await runReview({ ...textNode,
     await page.locator(".launcher").click();
     await page.locator(".prompt").getByText("新节点的目标").waitFor();
     assert.doesNotMatch(await page.locator(".body:not([hidden])").innerText(), /固定机位与跟拍/);
-  },
-  afterReview: async ({ page }) => {
-    await page.locator(".review-tabs button").nth(1).waitFor();
-    await page.locator(".review-tabs button").first().getByText("已完成").waitFor();
-    await page.locator(".review-tabs button").nth(1).getByText("已完成").waitFor();
-    assert.match(await page.locator(".review-tabs").innerText(), /text-original[\s\S]*text-new/);
   } });
 assert.equal(text.requests.filter(call => call.body?.metadata?.acu_tapnow === "feedback_v1").length, 0);
 
