@@ -35,18 +35,18 @@ const review = await runReview({ nodeType: "text", nodeId: "review-a", nodeText:
     await preview.locator(".prompt").getByText("节点 B 的新目标").waitFor();
     assert.equal(await page.locator(".detect").isDisabled(), false, "B preview remains actionable while A completes");
     await page.locator(".detect").click();
-    await page.locator(".review-tabs button").nth(1).waitFor();
+    await page.locator(".review-tabs .review-tab").nth(1).waitFor();
     await page.locator(".review-task:not([hidden]) .llm").getByText("节点 B 完成").waitFor();
   },
   afterReview: async ({ page }) => {
-    assert.equal(await page.locator(".review-tabs button").count(), 2);
+    assert.equal(await page.locator(".review-tabs .review-tab").count(), 2);
     finishFirst();
-    await page.locator(".review-tabs button").first().getByText("已完成").waitFor();
-    await page.locator(".review-tabs button").first().click();
+    await page.locator(".review-tabs .review-tab").first().getByText("已完成").waitFor();
+    await page.locator(".review-tabs .review-tab").first().click();
     await page.locator(".review-task:not([hidden]) .llm").getByText("节点 A 完成").waitFor();
-    await page.locator(".review-tabs button").nth(1).click();
+    await page.locator(".review-tabs .review-tab").nth(1).click();
     await page.locator(".review-task:not([hidden]) .llm").getByText("节点 B 完成").waitFor();
-    const labels = await page.locator(".review-tabs button").allTextContents();
+    const labels = await page.locator(".review-tabs .review-tab").allTextContents();
     assert.equal(labels.length, 2);
     assert.notEqual(labels[0], labels[1]);
     assert.ok(labels.every(label => label.includes("已完成")));

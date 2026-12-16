@@ -208,9 +208,9 @@ const changing = await runReview({ ...options, nodeType: "text", nodeId: "text-o
     return request(...args);
   },
   afterReview: async ({ page }) => {
-    await page.locator(".review-tabs button").nth(1).waitFor();
-    await page.locator(".review-tabs button").first().getByText("已完成").waitFor();
-    await page.locator(".review-tabs button").nth(1).getByText("已完成").waitFor();
+    await page.locator(".review-tabs .review-tab").nth(1).waitFor();
+    await page.locator(".review-tabs .review-tab").first().getByText("已完成").waitFor();
+    await page.locator(".review-tabs .review-tab").nth(1).getByText("已完成").waitFor();
     for (const [index, nodeId] of ["text-original", "text-new"].entries()) {
       await page.getByRole("tab").nth(index).click();
       await page.locator(".review-task:not([hidden]) .meta").getByText("节点：" + nodeId, { exact: false }).waitFor();
@@ -251,17 +251,17 @@ const parallel = await runReview({ ...textNode,
     await page.locator(".launcher").click();
     await page.locator(".prompt").getByText("新并行任务目标").waitFor();
     await page.locator(".detect").click();
-    await page.locator(".review-tabs button").nth(1).waitFor();
+    await page.locator(".review-tabs .review-tab").nth(1).waitFor();
     await page.locator(".review-task:not([hidden]) .llm .context").getByText("新节点独立审阅完成").waitFor();
     assert.match(await page.getByRole("tab").first().innerText(), /检查中|正在生成审阅建议/);
   },
   afterReview: async ({ page }) => {
-    assert.equal(await page.locator(".review-tabs button").count(), 2);
+    assert.equal(await page.locator(".review-tabs .review-tab").count(), 2);
     releaseFirst();
-    await page.locator(".review-tabs button").first().getByText("已完成").waitFor();
-    await page.locator(".review-tabs button").first().click();
+    await page.locator(".review-tabs .review-tab").first().getByText("已完成").waitFor();
+    await page.locator(".review-tabs .review-tab").first().click();
     await page.locator(".review-task:not([hidden]) .llm .context").getByText("旧节点独立审阅完成").waitFor();
-    await page.locator(".review-tabs button").nth(1).click();
+    await page.locator(".review-tabs .review-tab").nth(1).click();
     await page.locator(".review-task:not([hidden]) .llm .context").getByText("新节点独立审阅完成").waitFor();
     await page.screenshot({ path: path.join(output, "parallel-review-tabs.png") });
   }

@@ -20,3 +20,13 @@ export function companionRoute(value: string): { canvasId: string | null; worksp
     return { canvasId: null, workspace: false };
   }
 }
+
+export function canvasReviewUrl(value: string): string | null {
+  if (!companionRoute(value).canvasId) return null;
+  const url = new URL(value);
+  const route = new URL(url.pathname, url.origin);
+  if (url.searchParams.get("t") === "c") route.searchParams.set("t", "c");
+  const canvas = url.searchParams.get("c");
+  if (canvas && UUID.test(canvas)) route.searchParams.set("c", canvas);
+  return route.href;
+}

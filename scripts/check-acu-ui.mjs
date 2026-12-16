@@ -269,7 +269,7 @@ try {
   }
   await panelPage.evaluate(() => { globalThis.recallFixture = "no_match"; });
   await host.locator(".detect").click();
-  await host.locator(".review-tabs button").last().getByText("已完成").waitFor();
+  await host.locator(".review-tabs .review-tab").last().getByText("已完成").waitFor();
   task = host.locator(".review-task:not([hidden])");
   assert.equal(await task.locator(".memory-evidence").count(), 0, "no-match recall stays out of normal UI");
   const recallDebug = JSON.parse(await task.locator(".debug pre").textContent());
