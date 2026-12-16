@@ -61,7 +61,6 @@ export interface ReviewReferenceBinding {
 export interface ReviewDraft {
   imageOverflow?: boolean;
   outputOverflow?: boolean;
-  visualFacts?: string;
   videoMaterials?: Array<{
     materialId: string;
     url: string;
@@ -234,7 +233,7 @@ export const DEFAULT_SETTINGS: ReviewSettings = {
   llmIncludeImages: true,
   llmPrompt: DEFAULT_LLM_PROMPT,
   llmProtocol: "responses",
-  llmModel: "gpt-6.1-sol",
+  llmModel: ASTRA,
   llmBaseUrl: "https://api.acucompute.com/v1"
 };
 
@@ -264,7 +263,7 @@ export function normalizeSettings(
       settings.llmProtocol === "chat_completions"
         ? "chat_completions"
         : "responses",
-    llmModel: String(settings.llmModel || DEFAULT_SETTINGS.llmModel).trim(),
+    llmModel: String(settings.llmModel || "").trim() || DEFAULT_SETTINGS.llmModel,
     llmBaseUrl: String(settings.llmBaseUrl || DEFAULT_SETTINGS.llmBaseUrl)
       .trim()
       .replace(/\/+$/, "")

@@ -138,8 +138,9 @@ assert.doesNotMatch(JSON.stringify(closed.requests), /data:image|files\.tapnow|i
 
 const correction = "保留人物走到窗前的动作。";
 const replay = await runReview({ ...textNode, referenceImage: image, feedback: correction });
-const [observation, review, manual] = replay.requests.filter(call => call.path.endsWith("responses"));
-assert.equal(observation.body.metadata.acu_tapnow_learn, undefined);
+const turns = replay.requests.filter(call => call.path.endsWith("responses"));
+assert.equal(turns.length, 2);
+const [review, manual] = turns;
 assert.equal(review.body.metadata.acu_tapnow_learn, "prompt_v1");
 assert.equal(manual.body.metadata.acu_tapnow_learn, undefined);
 assert.deepEqual(manual.body.input[0], review.body.input[0]);

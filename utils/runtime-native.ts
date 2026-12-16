@@ -11,6 +11,19 @@ interface LocalStorage {
   set(value: Record<string, unknown>): Promise<void>;
 }
 
+// Only the digest crosses the content-script boundary. Include pending and
+// version state: a grant alone cannot distinguish every pairing transition.
+function connectionSnapshot(local: Record<string, any>) {
+  const c = local.runtimeConnection, p = local.runtimePendingReceipt;
+  return JSON.stringify([local.apiKey || "", c?.managed, c?.grant, c?.version,
+    c?.settings?.llmBaseUrl, c?.settings?.llmProtocol, c?.settings?.llmModel, p?.grant, p?.version]);
+}
+
+export async function connectionId(local: Record<string, any>) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(connectionSnapshot(local)));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function send(runtime: NativeAPI, message: Record<string, unknown>) {
   const reply = await runtime.sendNativeMessage(HOST, { ...message, version: runtime.getManifest().version })
     .catch(() => { throw new Error("请启动或更新 ACU Runtime 桌面应用，然后点击连接。"); });
@@ -23,15 +36,21 @@ async function send(runtime: NativeAPI, message: Record<string, unknown>) {
   return reply;
 }
 
-export async function connectRuntime(edition: "backup" | "companion", runtime: NativeAPI, storage: LocalStorage, explicit = true) {
+export async function connectRuntime(edition: "backup" | "companion", runtime: NativeAPI, storage: LocalStorage, explicit = true, expectedId?: string) {
   const version = runtime.getManifest().version;
   const saved = await storage.get(["runtimePendingReceipt", "runtimeConnection", "runtimeBackupGrant", "runtimeBackupVersion", "apiKey"]);
   const pending = saved.runtimePendingReceipt;
   const previous = edition === "companion" ? saved.runtimeConnection : { version: saved.runtimeBackupVersion, grant: saved.runtimeBackupGrant };
+  if (edition === "companion" && !explicit && saved.apiKey && !previous) return false;
   const valid = previous?.version === version && receipt.test(previous?.grant);
   const managed = edition === "companion" && previous?.managed === true;
+  const canRestore = managed && receipt.test(previous.grant) && /^\d+\.\d+\.\d+$/.test(previous.version);
+  const automatic = edition === "companion" && !explicit;
+  const changed = "账号或连接已改变，请在插件中点击连接后重新检测。";
+  if (automatic && (!canRestore || pending)) throw new Error("没有可自动恢复的已确认连接，请启动或更新 ACU Runtime，点击连接后重新检测。");
+  if (expectedId && expectedId !== await connectionId(saved)) throw new Error(changed);
   const acknowledge = (grant: string) => send(runtime, edition === "companion" ? { action: "commit", grant } : { action: "ack", grant, success: true });
-  if (valid && pending?.version === version && pending.grant === previous.grant && (managed || edition === "backup")) {
+  if ((explicit || edition === "backup") && valid && pending?.version === version && pending.grant === previous.grant && (managed || edition === "backup")) {
     try {
       if (managed) parseRuntimeSettings(previous.settings);
       await acknowledge(pending.grant);
@@ -40,18 +59,25 @@ export async function connectRuntime(edition: "backup" | "companion", runtime: N
     } catch { /* A restart or a new explicit pairing may supersede this receipt. */ }
   }
   const reply = edition === "companion"
-    ? await send(runtime, { action: explicit ? "pair" : "restore", ...(!explicit && valid && managed ? { grant: previous.grant } : {}) })
+    ? await send(runtime, { action: explicit ? "pair" : "restore", ...(!explicit && canRestore ? { grant: previous.grant } : {}) })
     : await send(runtime, { action: "connect" });
   if (typeof reply.grant !== "string" || !receipt.test(reply.grant)) throw new Error("接入回复无效，请更新 ACU Runtime。");
   const grant = reply.grant;
+  if (automatic) {
+    // A restore is confirmation of this receipt only, never a new pairing.
+    const latest = await storage.get(["runtimeConnection", "runtimePendingReceipt", "apiKey"]);
+    if (connectionSnapshot(latest) !== connectionSnapshot(saved) || reply.confirmed !== true || grant !== previous.grant) throw new Error(changed);
+  }
   if (reply.confirmed) {
     if (reply.config != null || reply.apiKey != null) throw new Error("接入回复无效，请更新 ACU Runtime。");
-    if (!valid || previous.grant !== grant || (edition === "companion" && !managed)) throw new Error("请点击连接，使用 Runtime 当前账号。");
+    if (!(edition === "companion" ? canRestore : valid) || previous.grant !== grant) throw new Error("请点击连接，使用 Runtime 当前账号。");
     if (managed && JSON.stringify(parseRuntimeSettings(previous.settings)) !== JSON.stringify(parseRuntimeSettings(reply.settings))) {
       throw new Error("模型配置已改变，请点击连接。");
     }
-    if (pending) await storage.set({ runtimePendingReceipt: null });
-    return;
+    if (managed && !valid && automatic) {
+      await storage.set({ runtimeConnection: { managed: true, settings: parseRuntimeSettings(previous.settings), grant, version } });
+    } else if (pending) await storage.set({ runtimePendingReceipt: null });
+    return grant;
   }
   try {
     if (reply.config != null || reply.apiKey != null) throw new Error();
@@ -74,10 +100,18 @@ export async function connectRuntime(edition: "backup" | "companion", runtime: N
   }
   await acknowledge(grant);
   await storage.set({ runtimePendingReceipt: null });
+  return grant;
+}
+
+export class RuntimeConnectionError extends Error {
+  get identityChanged() { return /账号|登录|Key|配对|连接已改变|重新加载|模型配置|授权已过期/i.test(this.message); }
 }
 
 export function runtimeTransport(runtime: NativeAPI, grant: string, base: string) {
-  const request = async (call: object) => (await send(runtime, { action: "request", grant, call })).result;
+  const request = async (call: object) => {
+    try { return (await send(runtime, { action: "request", grant, call })).result; }
+    catch (error) { throw new RuntimeConnectionError(error instanceof Error ? error.message : "Runtime 连接失败"); }
+  };
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
     if (!url.startsWith(`${base}/`)) throw new Error("Runtime 地址已改变，请点击连接。");

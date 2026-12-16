@@ -15,7 +15,12 @@ export function bindRuntimePopup(
     status.textContent = "正在连接…";
     if (status.dataset) status.dataset.state = "busy";
     try {
-      await navigator.locks.request("acu-runtime-connection", () => connectRuntime(edition, runtime, storage, explicit));
+      const restored = await navigator.locks.request("acu-runtime-connection", () => connectRuntime(edition, runtime, storage, explicit));
+      if (restored === false) {
+        status.dataset.state = "saved";
+        status.textContent = "使用手动配置的 Key。";
+        return;
+      }
       await onConnected();
       if (status.dataset) status.dataset.state = "success";
       status.textContent = edition === "companion"

@@ -1,16 +1,48 @@
-import { MAX_SINGLE_IMAGE_BYTES } from "./limits";
+import { dataUrlByteLength, MAX_SINGLE_IMAGE_BYTES } from "./limits";
 import type { ReviewDraft } from "./reviewer";
 
 type Material = NonNullable<ReviewDraft["imageMaterials"]>[number];
 export type CapturedImage = Pick<Material, "dataUrl" | "compression"> & { sourceUrl?: string; error?: string };
 
-async function dataUrl(blob: Blob) {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return `data:${blob.type.split(";")[0]};base64,${btoa(binary)}`;
+function dataUrl(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob.slice(0, blob.size, blob.type.split(";")[0]));
+  });
+}
+
+// Keep dimensions, alpha and the original version for stale-draft checks.
+// Review and feedback must use the exact same copy, or both keep the original.
+export async function fitFeedbackImages(images: Material[]): Promise<Material[] | undefined> {
+  if (!images.length || images.length > 8 || images.some(image => !image.dataUrl)) return;
+  const sizes = images.map(image => dataUrlByteLength(image.dataUrl!));
+  if (images.every(image => image.dataUrl!.length <= 4_000_000) && sizes.reduce((n, size) => n + size, 0) <= 6_000_000) return;
+  const budget = Math.min(2_999_970, Math.floor(6_000_000 / images.length));
+  const prepared = [...images];
+  try {
+    for (const [index, image] of images.entries()) {
+      if (sizes[index] <= budget) continue;
+      const bitmap = await createImageBitmap(await (await fetch(image.dataUrl!)).blob());
+      try {
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const context = canvas.getContext("2d");
+        if (!context) return;
+        context.drawImage(bitmap, 0, 0);
+        for (const quality of [0.96, 0.9]) {
+          const blob = await canvas.convertToBlob({ type: "image/webp", quality });
+          if (blob.size > budget) continue;
+          prepared[index] = { ...image, dataUrl: await dataUrl(blob), compression: {
+            ...image.compression, applied: true, method: `full-resolution-webp-${quality}`, preparedBytes: blob.size
+          } };
+          break;
+        }
+        if (prepared[index] === image) return;
+      } finally { bitmap.close(); }
+    }
+    return prepared;
+  } catch { return; } // A failed optional copy must never block review.
 }
 
 // Measure decoded originals, never the canvas thumbnail. Preserve bytes below

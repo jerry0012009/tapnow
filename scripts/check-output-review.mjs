@@ -27,7 +27,7 @@ async function exercise({ video, prompt, upstreamText, enabled = true, team = tr
   let samples;
   const result = await runReview({ extensionDir, video, referenceVideoCount, nodeType: video ? "video" : "image",
     nodeId: video ? "video-result" : "image-result", image: video ? undefined : bytes(image),
-    referenceImage: bytes(reference), prompt, upstreamText, settings: { llmIncludeImages: enabled }, timeout: 45_000,
+    referenceImage: bytes(reference), prompt, upstreamText, settings: { llmIncludeImages: enabled, llmModel: "gpt-6.1-sol" }, timeout: 45_000,
     beforeReview: ({ worker }) => worker.evaluate(({ frame, failVideo }) => {
       self.samples = 0;
       chrome.runtime.sendNativeMessage = async (host, message) => {
@@ -79,9 +79,9 @@ async function exercise({ video, prompt, upstreamText, enabled = true, team = tr
   assert.equal(final.reasoning?.effort, team ? "high" : undefined);
   assert.doesNotMatch(final.input[0].content[0].text, /saved goal|UPSTREAM-INPUT|MODEL-FACTS/);
   assert.equal(final.metadata?.acu_tapnow_learn, team && prompt ? "prompt_v1" : undefined);
-  assert.equal(recalls.length, Number(Boolean(prompt)));
-  assert.equal(responses.length, 1 + Number(Boolean(team && prompt && enabled && !video)));
-  if (prompt) assert.equal(recalls[0].body.prompt, prompt);
+  assert.equal(recalls.length, Number(Boolean(team && prompt)));
+  assert.equal(responses.length, 1);
+  if (team && prompt) assert.equal(recalls[0].body.prompt, prompt);
   if (upstreamText) assert.ok(task.upstream_context.includes(upstreamText));
   const images = final.input[0].content.filter(part => part.type === "input_image").map(part => part.image_url);
   if (!enabled) {
@@ -110,7 +110,7 @@ async function exercise({ video, prompt, upstreamText, enabled = true, team = tr
 
 async function checkVideoSelection({ video, prompt, team, failed, candidates, references, expected, stills = 0 }) {
   const sampled = [];
-  const result = await runReview({ extensionDir, video, prompt, upstreamText: upstream,
+  const result = await runReview({ extensionDir, video, prompt, upstreamText: upstream, settings: { llmModel: "gpt-6.1-sol" },
     nodeType: video ? "video" : "image", nodeId: video ? "video-target" : "image-target",
     image: video ? undefined : bytes(image), referenceVideoCount: references, referenceImages: Array(stills).fill(bytes(reference)),
     additionalOutputs: candidates ? [bytes(image)] : [], timeout: 45_000,
@@ -147,7 +147,7 @@ async function checkVideoSelection({ video, prompt, team, failed, candidates, re
     assert.match(result.summary, /未发起审阅[\s\S]*当前结果未发送/);
     return;
   }
-  assert.equal(posts.length, prompt ? 2 : 1);
+  assert.equal(posts.length, team && prompt ? 2 : 1);
   const final = posts.at(-1).body;
   const task = JSON.parse(final.input[0].content[0].text);
   assert.equal(task.prompt, prompt);
@@ -206,7 +206,12 @@ if (!baseline) {
           grant, settings, managed: true, version: chrome.runtime.getManifest().version
         } });
         self.calls = [];
+        self.restores = 0;
         chrome.runtime.sendNativeMessage = async (host, { action, grant: sent, call }) => {
+          if (action === "restore" && sent === grant) {
+            self.restores++;
+            return { ok: true, confirmed: true, grant, settings };
+          }
           if (host !== "com.acucompute.tapnow" || action !== "request" || sent !== grant) throw Error("unexpected host request");
           self.calls.push(call);
           const body = call.path.endsWith("capabilities") ? capability : call.path.endsWith("creative-assist") ? { status: "no_match" }
@@ -216,9 +221,12 @@ if (!baseline) {
       }, capability),
       afterReview: async ({ worker }) => {
         const calls = await worker.evaluate(() => self.calls);
+        assert.equal(await worker.evaluate(() => self.restores), 1);
         assert.deepEqual(calls.map(call => call.path), ["/private-acu/tapnow-capabilities",
-          ...(prompt ? ["/responses", "/private-acu/creative-assist"] : []), "/responses"]);
+          ...(prompt ? ["/private-acu/creative-assist"] : []), "/responses"]);
         const { body, session } = calls.at(-1);
+        assert.equal(body.model, capability.model);
+        assert.equal(body.reasoning.effort, "high");
         assert.equal(body.metadata.acu_review_id, session);
         assert.equal(body.metadata.acu_tapnow_learn, prompt ? "prompt_v1" : undefined);
         assert.equal(JSON.parse(body.input[0].content[0].text).prompt, prompt);

@@ -6,6 +6,7 @@ import { createIcons, SlidersHorizontal, ShieldCheck, Link2, Save, Maximize2, Pa
 import "../../viewer/acu-theme.css";
 import "../../utils/acu-popup.css";
 import {
+  ASTRA,
   normalizeSettings,
   type ReviewSettings
 } from "../../utils/reviewer";
@@ -50,7 +51,7 @@ app.innerHTML = `
     <label class="field-label" for="llmProtocol">接口协议</label>
     <select id="llmProtocol"><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select>
     <label class="field-label" for="llmModel">模型</label>
-    <input id="llmModel" type="text" placeholder="gpt-6.1-sol">
+    <input id="llmModel" type="text" placeholder="${ASTRA}">
     <label class="field-label" for="llmBaseUrl">API Base URL</label>
     <input id="llmBaseUrl" type="text" placeholder="https://api.acucompute.com/v1">
     <label class="field-label" for="apiKey">API Key</label>
@@ -149,8 +150,10 @@ $("save").addEventListener("click", async () => {
       forbiddenTerms: ($("forbiddenTerms") as HTMLTextAreaElement).value.split(/[,，\n]/)
     });
     const apiKey = ($("apiKey") as HTMLInputElement).value.trim();
-    await browser.storage.sync.set(next);
-    if (apiKey) await browser.storage.local.set({ runtimeConnection: null, runtimePendingReceipt: null, apiKey });
+    await navigator.locks.request("acu-runtime-connection", async () => {
+      await browser.storage.sync.set(next);
+      if (apiKey) await browser.storage.local.set({ runtimeConnection: null, runtimePendingReceipt: null, apiKey });
+    });
     if (apiKey) $<HTMLInputElement>("apiKey").value = "";
     $("status").dataset.state = "success";
     $("status").textContent = "已保存。刷新 TapNow 页面后生效。";
@@ -198,11 +201,13 @@ $("runtime-import").addEventListener("click", async () => {
   $<HTMLButtonElement>("save").disabled = true;
   $<HTMLButtonElement>("runtime-import").disabled = true;
   try {
-    await browser.storage.local.set({ apiKey: config.apiKey, companionTrialDefaultsVersion: 1, runtimeConnection: null, runtimePendingReceipt: null });
-    await browser.storage.sync.set({
-      ...config.settings,
-      llmEnabled: true,
-      llmIncludeImages: $<HTMLInputElement>("llmIncludeImages").checked
+    await navigator.locks.request("acu-runtime-connection", async () => {
+      await browser.storage.local.set({ apiKey: config.apiKey, companionTrialDefaultsVersion: 1, runtimeConnection: null, runtimePendingReceipt: null });
+      await browser.storage.sync.set({
+        ...config.settings,
+        llmEnabled: true,
+        llmIncludeImages: $<HTMLInputElement>("llmIncludeImages").checked
+      });
     });
     for (const id of ["llmBaseUrl", "llmModel", "llmProtocol"] as const) {
       $<HTMLInputElement | HTMLSelectElement>(id).value = config.settings[id];
