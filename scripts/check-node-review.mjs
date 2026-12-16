@@ -209,7 +209,10 @@ const changing = await runReview({ ...options, nodeType: "text", nodeId: "text-o
     await page.locator(".review-tabs button").nth(1).waitFor();
     await page.locator(".review-tabs button").first().getByText("已完成").waitFor();
     await page.locator(".review-tabs button").nth(1).getByText("已完成").waitFor();
-    assert.match(await page.locator(".review-tabs").innerText(), /text-original[\s\S]*text-new/);
+    for (const [index, nodeId] of ["text-original", "text-new"].entries()) {
+      await page.getByRole("tab").nth(index).click();
+      await page.locator(".review-task:not([hidden]) .meta").getByText("节点：" + nodeId, { exact: false }).waitFor();
+    }
   } });
 const finals = changing.requests.filter(call => call.path.endsWith("responses"));
 assert.equal(finals.length, 2);

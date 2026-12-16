@@ -48,6 +48,7 @@ try {
   let changedBytes = false;
   let modelStatus = 200;
   let streamModel = false;
+  let teamReview = true;
   function hold(stage) {
     const entered = Promise.withResolvers();
     const leave = Promise.withResolvers();
@@ -89,7 +90,7 @@ try {
         headers: { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", "cache-control": "no-store" } });
     }
     if (url.origin === "https://api.acucompute.com") {
-      if (request.method() === "GET") return route.fulfill({ json: capability });
+      if (request.method() === "GET") return route.fulfill({ json: teamReview ? capability : { version: 1, team: null, canWrite: false } });
       const body = request.postDataJSON();
       if (url.pathname.endsWith("/creative-assist")) {
         await gates.get("recall")?.();
@@ -311,5 +312,14 @@ try {
     assert.equal(bodies.length, countBeforeDeadline + 1);
     assert.equal(await visibleTask.getByText("结果 A", { exact: true }).count(), 0);
     console.log("PASS: simulated SSE at 181, 299 and 335 seconds, shortened team budget, exhausted budget and no timeout retry");
+
+    teamReview = false;
+    await load();
+    const timersBeforeOrdinary = (await worker.evaluate(() => self.modelDeadlines)).length;
+    await detect();
+    await show(0, "结果 A");
+    const ordinaryDeadlines = (await worker.evaluate(() => self.modelDeadlines)).slice(timersBeforeOrdinary);
+    assert.ok(ordinaryDeadlines.some(ms => ms >= 299_000) && ordinaryDeadlines.every(ms => ms <= 300_000));
+    console.log("PASS: ordinary review retains the 300-second model budget");
   }
 } finally { await context.close(); }

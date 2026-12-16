@@ -20,7 +20,6 @@ import {
   MAX_REVIEW_UPSTREAM_CHARS,
   MAX_LLM_PROMPT_LENGTH,
   LLM_REQUEST_TIMEOUT_MS,
-  MODEL_REVIEW_TIMEOUT_MS,
   preparedImageStats,
   selectPreparedImages
 } from "./limits";
@@ -810,7 +809,7 @@ export async function reviewWithLlm(
       : `${baseUrl}/responses`;
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
-  const timeoutMs = Math.max(1_000, options.timeoutMs ?? MODEL_REVIEW_TIMEOUT_MS);
+  const timeoutMs = Math.max(1_000, options.timeoutMs ?? LLM_REQUEST_TIMEOUT_MS);
   let attempts = 0;
   let lastResponse: Response | null = null;
   let lastRaw = "";

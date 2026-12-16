@@ -21,14 +21,14 @@ export const MAX_REVIEW_IMAGE_MATERIALS = 32;
 // above the observed production latency while still guaranteeing termination.
 export const LLM_REQUEST_TIMEOUT_MS = 300_000;
 // Give the review transport time to deliver the response after Router/Native finish.
-export const MODEL_REVIEW_TIMEOUT_MS = 350_000;
+const TEAM_MODEL_REVIEW_TIMEOUT_MS = 350_000;
 export const IMAGE_REVIEW_TIMEOUT_MS = 675_000;
 
 // Preserve the page deadline and reserve the last ten seconds for delivery.
 export function remainingTeamReviewMs(startedAt: number, now = Date.now()) {
   const remaining = IMAGE_REVIEW_TIMEOUT_MS - 10_000 - (now - startedAt);
   if (remaining < 1_000) throw new Error("团队审阅已超时，请重新检测。");
-  return Math.min(MODEL_REVIEW_TIMEOUT_MS, remaining);
+  return Math.min(TEAM_MODEL_REVIEW_TIMEOUT_MS, remaining);
 }
 
 export function dataUrlByteLength(dataUrl: string): number {

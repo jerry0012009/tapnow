@@ -211,10 +211,10 @@ export default defineBackground(() => {
       if (astra) {
         if (outputOnly) stage = "正在直接审阅当前结果";
         else if (team) stage = "正在检索 GYZ 团队经验";
+        // A live MV3 extension message resets the idle timer while the server is busy.
+        reportProgress();
+        progressTimer = setInterval(reportProgress, 20_000);
       }
-      // Keep the extension worker active during the model wait for all providers.
-      reportProgress();
-      progressTimer = setInterval(reportProgress, 20_000);
       // Recall requires a non-empty prompt. Never manufacture one from the model's observations.
       if (team && draft.prompt?.trim()) {
         try {
