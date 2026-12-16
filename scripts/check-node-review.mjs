@@ -177,6 +177,8 @@ const feedback = await runReview({ ...options, image,
     await page.locator(".panel").waitFor({ state: "hidden" });
     await page.locator(".launcher").click();
     await page.locator(".prompt").getByText("新节点的目标").waitFor();
+    await page.getByRole("tab").first().click();
+    await page.locator(".feedback [role=status]").getByText("反馈已提交评估", { exact: false }).waitFor();
     assert(requests.some(request => request.method === "POST" && request.body?.metadata?.acu_tapnow === "feedback_v1"),
       `feedback already submitted from its review remains bound after navigation: ${JSON.stringify(requests.map(r => [r.method,r.path,r.body?.metadata?.acu_tapnow]))}`);
   } });

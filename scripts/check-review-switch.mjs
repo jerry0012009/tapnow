@@ -57,13 +57,13 @@ try {
       entered.resolve();
       await leave.promise;
     });
-    return { entered: entered.promise, release: leave.resolve };
+    return { stage, entered: entered.promise, release: leave.resolve };
   }
   async function reached(gate) {
     let timer;
     try {
       await Promise.race([gate.entered, new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Expected fixture gate was not reached")), 10_000);
+        timer = setTimeout(() => reject(new Error("Expected fixture gate was not reached: " + gate.stage)), 10_000);
       })]);
     } finally { clearTimeout(timer); }
   }
@@ -303,10 +303,14 @@ try {
     model = hold("model-A");
     await worker.evaluate(() => {
       const realSetTimeout = self.setTimeout.bind(self);
-      self.setTimeout = (callback, ms, ...args) => realSetTimeout(callback, ms >= 349_000 ? 400 : ms, ...args);
+      self.setTimeout = (callback, ms, ...args) => {
+        if (ms >= 349_000) self.expireReviewModel = () => callback(...args);
+        return realSetTimeout(callback, ms, ...args);
+      };
     });
     await detect();
     await reached(model);
+    await worker.evaluate(() => self.expireReviewModel());
     await visibleTask.locator(".llm").getByText(/LLM 请求超时/).waitFor();
     model.release();
     assert.equal(bodies.length, countBeforeDeadline + 1);
