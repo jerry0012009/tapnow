@@ -1,11 +1,12 @@
 import { browser, type Browser } from "wxt/browser";
-import { createElement, GripVertical, RotateCcw, X, ScanLine, Sparkles, Send } from "lucide";
+import { createElement, GripVertical, RotateCcw, X, ScanLine, Sparkles, Send, LocateFixed } from "lucide";
 import { digest, draftIdentity, type ReviewTicket } from "../utils/visual-review";
 import { prepareOriginal, type CapturedImage } from "../utils/review-image";
 import acuTheme from "../viewer/acu-theme.css?inline";
 import panelStyle from "../utils/companion-panel.css?inline";
 import { parseCreativeMemory, creativeMemoryMarkup } from "../utils/creative-memory";
-import { companionRoute } from "../utils/tapnow-route";
+import { companionRoute, canvasReviewUrl } from "../utils/tapnow-route";
+import { confirmCanvasFocus, FOCUS_NODE_PARAM, useCanvasFocus } from "../utils/tapnow-locate";
 import { TAPNOW_MATCHES } from "../utils/tapnow-site";
 import { isVideoMaterial } from "../utils/video";
 import { loadCompanionSettings } from "../utils/companion-settings";
@@ -123,6 +124,10 @@ type ReviewTask = {
   title: string;
   container: HTMLElement;
   tab: HTMLButtonElement;
+  row: HTMLElement;
+  stage: HTMLElement;
+  close: HTMLButtonElement;
+  canvasUrl: string;
   timer?: ReturnType<typeof setInterval>;
 };
 
@@ -149,6 +154,8 @@ export default defineContentScript({
       const lifecycle = new AbortController();
       disposeMount = () => {
         lifecycle.abort();
+        locateRequest?.abort();
+        clearTimeout(locateStatusTimer);
         closePanel();
         host.remove();
       };
@@ -205,7 +212,10 @@ export default defineContentScript({
             <div class="acu-brand"><span class="acu-mark" aria-hidden="true">A</span><div><span class="acu-wordmark">ACU 节点审阅</span></div></div>
             <button class="close" type="button" aria-label="关闭" title="关闭"></button>
           </header>
-          <nav class="review-tabs" role="tablist" aria-label="并行审阅任务"></nav>
+          <div class="review-strip" hidden>
+            <div class="review-tabs" role="tablist" aria-label="并行审阅任务"></div>
+            <p class="review-tab-note" hidden>关闭在途标签会停止等待。已发出的检测仍可能完成并计费。</p>
+          </div>
           <div class="body"></div>
           <div class="learn-notice">有写入权限的 GYZ 成员提交审阅后，系统会自动评估当前提示词，供团队复用。无提示词时跳过评估。</div>
           <footer class="footer">
@@ -213,6 +223,7 @@ export default defineContentScript({
             <button class="action primary detect" type="button">检测</button>
           </footer>
         </section>
+        <div class="locate-status" role="status"></div>
         <dialog class="material-preview" aria-label="审阅图片">
           <form method="dialog"><button type="submit">关闭图片</button></form>
           <img alt="">
@@ -254,65 +265,157 @@ export default defineContentScript({
       const previewBody = body;
       body.setAttribute("role", "tabpanel");
       const tabs = shadow.querySelector<HTMLElement>(".review-tabs")!;
-      const taskBodies = new Map<number, HTMLElement>();
+      const strip = shadow.querySelector<HTMLElement>(".review-strip")!;
+      const tabNote = shadow.querySelector<HTMLElement>(".review-tab-note")!;
+      const locateStatus = shadow.querySelector<HTMLElement>(".locate-status")!;
+      let locateRequest: AbortController | undefined;
+      let locateStatusTimer: ReturnType<typeof setTimeout> | undefined;
+      let taskNumber = 0;
+      let previewCanvasUrl = "";
+      let accessToken = workrally ? null : localStorage.getItem("access_token");
+      function checkCanvasSession() {
+        if (workrally) return true;
+        const token = localStorage.getItem("access_token");
+        if (accessToken === token) return true;
+        accessToken = token;
+        clearReviews();
+        return false;
+      }
+      function updateTabStrip() {
+        strip.hidden = !state.tasks.size;
+        tabNote.hidden = ![...state.tasks.values()].some(task => task.status === "running");
+      }
       function showTask(id: number) {
-        const next = taskBodies.get(id);
+        const next = state.tasks.get(id);
         if (!next) return;
         previewBody.hidden = true;
-        for (const child of taskBodies.values()) child.hidden = child !== next;
-        body = next;
+        body = next.container;
         state.activeTaskId = id;
         for (const task of state.tasks.values()) {
+          task.container.hidden = task !== next;
           task.tab.setAttribute("aria-selected", String(task.id === id));
           task.tab.tabIndex = task.id === id ? 0 : -1;
         }
-        const task = state.tasks.get(id);
-        detectButton.disabled = task?.status === "running";
+        detectButton.disabled = next.status === "running";
       }
       function showPreview() {
         state.activeTaskId = null;
         previewBody.hidden = false;
-        for (const container of taskBodies.values()) container.hidden = true;
         body = previewBody;
+        let first = true;
         for (const task of state.tasks.values()) {
+          task.container.hidden = true;
           task.tab.setAttribute("aria-selected", "false");
-          task.tab.tabIndex = -1;
+          task.tab.tabIndex = first ? 0 : -1;
+          first = false;
         }
         detectButton.disabled = !state.lastDraft || !matchesSelection(state.lastDraft);
+      }
+      function removeTask(task: ReviewTask) {
+        const ordered = [...state.tasks.values()];
+        const index = ordered.indexOf(task);
+        const neighbor = ordered[index + 1] || ordered[index - 1];
+        if (task.timer) clearInterval(task.timer);
+        state.tasks.delete(task.id);
+        task.row.remove();
+        task.container.remove();
+        updateTabStrip();
+        if (state.activeTaskId === task.id) {
+          if (neighbor) showTask(neighbor.id);
+          else showPreview();
+        } else if (state.activeTaskId === null) showPreview();
+        (state.tasks.get(state.activeTaskId ?? -1)?.tab || neighbor?.tab || close).focus();
       }
       function addTask(draft: ReviewDraft) {
         const id = ++state.reviewSequence;
         const tab = document.createElement("button");
         tab.type = "button";
         tab.className = "review-tab";
+        tab.id = `review-tab-${id}`;
         tab.setAttribute("role", "tab");
         tab.setAttribute("aria-controls", `review-task-${id}`);
-        const title = `审阅任务 ${state.tasks.size + 1} · ${draft.nodeInfo?.title || draft.nodeType || draft.nodeId || "节点"}`;
-        tab.textContent = `${title} · 检查中`;
+        const number = ++taskNumber;
+        const title = `审阅任务 ${number} · ${draft.nodeInfo?.title || draft.nodeType || draft.nodeId || "节点"}`;
+        const label = document.createElement("span");
+        label.className = "review-tab-label";
+        label.textContent = title;
+        const stage = document.createElement("span");
+        stage.className = "review-tab-stage";
+        tab.append(label, stage);
+        const row = document.createElement("div");
+        row.className = "review-tab-row";
+        const locate = document.createElement("button");
+        locate.type = "button";
+        locate.className = "review-tab-action";
+        locate.title = `定位${title}的原节点`;
+        locate.setAttribute("aria-label", locate.title);
+        locate.append(createElement(LocateFixed));
+        const dismiss = document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "review-tab-action";
+        dismiss.append(createElement(X));
         const container = document.createElement("div");
         container.id = `review-task-${id}`;
         container.className = "body review-task";
         container.setAttribute("role", "tabpanel");
-        taskBodies.set(id, container);
-        tabs.append(tab);
+        container.setAttribute("aria-labelledby", tab.id);
+        row.append(tab, locate, dismiss);
+        tabs.append(row);
         body.after(container);
-        tab.onclick = () => showTask(id);
-        state.tasks.set(id, { id, draft, saved: null, status: "running", title, container, tab });
+        const task: ReviewTask = { id, draft, saved: null, status: "running", title, container, tab,
+          row, stage, close: dismiss, canvasUrl: previewCanvasUrl };
+        tab.onclick = () => {
+          if (!checkCanvasSession()) return;
+          showTask(id);
+          row.scrollIntoView({ block: "nearest", inline: "nearest" });
+        };
+        locate.disabled = !task.canvasUrl || !draft.nodeId;
+        locate.onclick = event => {
+          if (event.isTrusted && draft.nodeId) void locateNode(task.canvasUrl, draft.nodeId);
+        };
+        dismiss.onclick = () => removeTask(task);
+        tab.onkeydown = event => {
+          if (!checkCanvasSession()) return;
+          if (event.key === "Delete") {
+            event.preventDefault();
+            removeTask(task);
+          } else if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+            event.preventDefault();
+            const tasks = [...state.tasks.values()];
+            const offset = event.key === "ArrowLeft" ? -1 : 1;
+            const next = event.key === "Home" ? tasks[0] : event.key === "End" ? tasks.at(-1)!
+              : tasks[(tasks.indexOf(task) + offset + tasks.length) % tasks.length];
+            showTask(next.id);
+            next.tab.focus();
+            next.row.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }
+        };
+        state.tasks.set(id, task);
         showTask(id);
+        updateTask(id);
+        row.scrollIntoView({ block: "nearest", inline: "nearest" });
         return id;
       }
       function updateTask(id: number, status?: "done" | "error", suffix = "") {
         const task = state.tasks.get(id);
         if (!task) return;
         if (status) task.status = status;
-        task.tab.textContent = `${task.title} · ${status === "done" ? "已完成" : status === "error" ? "未完成" : suffix || "检查中"}`;
+        const stage = status === "done" ? "已完成" : status === "error" ? "未完成" : suffix || "检查中";
+        task.stage.textContent = stage;
+        task.row.dataset.status = task.status;
+        task.tab.title = `${task.title} · ${stage}`;
+        task.tab.setAttribute("aria-label", task.tab.title);
+        task.close.setAttribute("aria-label", `关闭${task.title}`);
+        task.close.title = task.status === "running" ? "关闭标签并停止等待。已发出的检测仍可能完成并计费。" : `关闭${task.title}`;
+        if (state.activeTaskId === id) detectButton.disabled = task.status === "running";
+        updateTabStrip();
       }
       function renderTask(id: number, renderNow: () => void) {
-        const active = state.activeTaskId;
-        showTask(id);
-        renderNow();
-        if (active === null) showPreview();
-        else if (active !== id) showTask(active);
+        const task = state.tasks.get(id);
+        if (!task) return;
+        const active = body;
+        body = task.container;
+        try { renderNow(); } finally { body = active; }
       }
       const close = shadow.querySelector<HTMLButtonElement>(".close")!;
       const closeAction = shadow.querySelector<HTMLButtonElement>(".close-action")!;
@@ -321,6 +424,41 @@ export default defineContentScript({
       close.append(createElement(X));
       detectButton.prepend(createElement(ScanLine));
       launcher.prepend(createElement(Sparkles));
+
+      function reportLocation(message: string) {
+        clearTimeout(locateStatusTimer);
+        locateStatus.textContent = message;
+        locateStatusTimer = setTimeout(() => { locateStatus.textContent = ""; }, 5_000);
+      }
+      async function locateNode(canvasUrl: string, nodeId: string) {
+        if (!checkCanvasSession()) return;
+        locateRequest?.abort();
+        const request = new AbortController();
+        locateRequest = request;
+        const target = new URL(canvasUrl);
+        const canvasId = companionRoute(canvasUrl).canvasId;
+        if (!canvasId || target.origin !== location.origin || !nodeId || nodeId.length >= 200) return;
+        if (companionRoute(location.href).canvasId !== canvasId) {
+          target.searchParams.set(FOCUS_NODE_PARAM, nodeId);
+          window.open(target.href, "_blank", "noopener,noreferrer");
+          return;
+        }
+        reportLocation("正在定位原节点…");
+        try {
+          const back = [...document.querySelectorAll<HTMLButtonElement>('button[data-media-editor-leading-action="back"]')]
+            .filter(button => visible(button) && !button.disabled && !button.closest("[inert]"));
+          if (back.length === 1) back[0].click();
+          const canvasView = currentCanvasRoot().querySelector(".react-flow")?.getBoundingClientRect();
+          const center = canvasView ? canvasView.left + canvasView.width / 2 : innerWidth / 2;
+          if (!panel.classList.contains("hidden") && panel.getBoundingClientRect().left < center + 48) closePanel();
+          useCanvasFocus(new URL(location.href), nodeId);
+          const found = await confirmCanvasFocus(canvasId, nodeId, request.signal,
+            () => panel.classList.contains("hidden") ? innerWidth : panel.getBoundingClientRect().left);
+          if (!request.signal.aborted) reportLocation(found ? "已定位原节点。" : "未能定位原节点，请确认节点仍在画布上。");
+        } catch {
+          if (!request.signal.aborted) reportLocation("无法打开原画布，请检查 TapNow 登录与画布权限。");
+        }
+      }
 
       function textOf(element: Element | null | undefined): string {
         const candidate = element as (Element & { value?: string }) | null | undefined;
@@ -354,6 +492,21 @@ export default defineContentScript({
       const selectionObserver = new MutationObserver(() => {
         if (state.lastDraft && !matchesSelection(state.lastDraft)) closePanel();
       });
+      function clearReviews() {
+        locateRequest?.abort();
+        reportLocation("");
+        for (const task of state.tasks.values()) {
+          clearInterval(task.timer);
+          task.row.remove();
+          task.container.remove();
+        }
+        state.tasks.clear();
+        previousReview = null;
+        closePanel();
+        showPreview();
+        previewBody.replaceChildren();
+        updateTabStrip();
+      }
 
       function rememberActive(target: Element | null) {
         if (!target || host.contains(target)) return;
@@ -716,7 +869,7 @@ export default defineContentScript({
         const apiNodeMap = new Map(
           (apiSnapshot?.nodes || [])
             .map((node) => [String(node.id || ""), node] as const)
-            .filter(([id]) => Boolean(id))
+            .filter(([id, node]) => Boolean(id) && (!node.canvas_id || node.canvas_id === canvasId))
         );
         const apiFocusRecord = nodeId
           ? apiNodeMap.get(nodeId) || null
@@ -1196,15 +1349,13 @@ export default defineContentScript({
         return { draft, saved, live };
       }
 
-      async function prepareDraftImages(
-        draft: ReviewDraft, previewSequence?: number
-      ): Promise<ReviewDraft> {
+      async function prepareDraftImages(draft: ReviewDraft, current: () => boolean): Promise<ReviewDraft> {
         if (!draft.imageMaterials?.length) return draft;
         const imageMaterials = [];
         let { imageOverflow, outputOverflow } = draft;
         let chars = 0;
         for (const image of draft.imageMaterials) {
-          if (previewSequence !== undefined && previewSequence !== state.previewSequence) return draft;
+          if (!current()) return draft;
           const captured = image.dataUrl ? { dataUrl: image.dataUrl, compression: image.compression,
             sourceUrl: image.captureSourceUrl } : await captureImage(image.url);
           const length = captured.dataUrl?.length || 0;
@@ -1241,6 +1392,17 @@ export default defineContentScript({
       function formatBytes(value: number): string {
         if (value < 1_000_000) return `${(value / 1_000).toFixed(1)} KB`;
         return `${(value / 1_000_000).toFixed(1)} MB`;
+      }
+
+      function reviewImageSource(image: NonNullable<ReviewDraft["imageMaterials"]>[number], canvasId: string | null | undefined) {
+        if (image.dataUrl) return image.dataUrl;
+        try {
+          const url = new URL(image.url);
+          if (url.protocol !== "https:" || url.username || url.password || url.port) return "";
+          if (url.origin === location.origin && canvasId === companionRoute(location.href).canvasId) return url.href;
+          if (["files.tapnow.media", "files.tapnow.top"].includes(url.hostname)) return url.href;
+        } catch { /* An unavailable source still has a node to locate. */ }
+        return "";
       }
 
       function render(
@@ -1460,28 +1622,82 @@ export default defineContentScript({
           <div class="prompt">${escapeHtml(draft.prompt || (mode ? "没有当前提示词，直接审阅当前结果。" : "未检测到当前节点文字输入"))}</div>
           <div class="label">节点上下文</div>
           <div class="context">${escapeHtml(draft.upstreamSummary || "未检测到可见上下文")}</div>
+          <div class="context-nodes"></div>
           <div class="label">素材</div>
           <div class="materials">${materialSummary}</div>
-          ${state.activeTaskId !== null ? (draft.imageMaterials || []).map((image, index) => `<button type="button" class="review-image" data-image="${index}">${escapeHtml(image.reference || image.materialId || "图片")}</button>`).join("") : ""}
+          <div class="review-materials"></div>
           ${videoNotice ? `<div class="notice">${escapeHtml(videoNotice)}</div>` : ""}
           <details class="debug">
             <summary>开发者信息</summary>
             <pre>${escapeHtml(JSON.stringify(debugInfo, null, 2))}</pre>
           </details>
         `;
-        body.querySelectorAll<HTMLButtonElement>(".review-image").forEach(button => {
-          button.onclick = event => {
-            if (!event.isTrusted) return;
-            const image = draft.imageMaterials?.[Number(button.dataset.image)];
-            if (!image) return;
-            materialImage.src = image.dataUrl || image.url;
-            materialImage.alt = button.textContent || "";
+        const canvasUrl = [...state.tasks.values()].find(task => task.container === body)?.canvasUrl || previewCanvasUrl;
+        if (canvasUrl) {
+          const contextNodes = body.querySelector(".context-nodes")!;
+          for (const node of draft.incomingNodes || []) {
+            if (node.canvasId && node.canvasId !== draft.canvasId) continue;
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "review-locate-node";
+            button.textContent = `定位 ${node.title || node.id}`;
+            button.title = button.textContent;
+            button.prepend(createElement(LocateFixed));
+            button.onclick = event => { if (event.isTrusted) void locateNode(canvasUrl, node.id); };
+            contextNodes.append(button);
+          }
+        }
+        const materials = body.querySelector(".review-materials")!;
+        for (const image of draft.imageMaterials || []) {
+          const element = document.createElement("div");
+          element.className = "review-material";
+          const label = image.reference || image.materialId || "图片";
+          const source = reviewImageSource(image, draft.canvasId);
+          const preview = document.createElement("button");
+          preview.type = "button";
+          preview.className = "review-image";
+          preview.textContent = label;
+          preview.setAttribute("aria-label", `预览 ${label}`);
+          const unavailable = () => {
+            preview.disabled = true;
+            preview.textContent = `${label} · 图片不可用`;
+          };
+          if (source) {
+            const thumb = document.createElement("img");
+            thumb.alt = "";
+            thumb.loading = "lazy";
+            thumb.referrerPolicy = "no-referrer";
+            thumb.crossOrigin = "anonymous";
+            thumb.onerror = unavailable;
+            thumb.src = source;
+            preview.prepend(thumb);
+          } else unavailable();
+          preview.onclick = event => {
+            if (!event.isTrusted || !checkCanvasSession()) return;
+            materialImage.crossOrigin = "anonymous";
+            materialImage.referrerPolicy = "no-referrer";
+            materialImage.src = source;
+            materialImage.alt = label;
             materialPreview.showModal();
           };
-        });
+          element.append(preview);
+          if (canvasUrl && image.sourceNodeId) {
+            const locate = document.createElement("button");
+            locate.type = "button";
+            locate.className = "review-material-locate";
+            locate.title = `定位 ${label} 的原节点`;
+            locate.setAttribute("aria-label", locate.title);
+            locate.append(createElement(LocateFixed));
+            const nodeId = image.sourceNodeId;
+            locate.onclick = event => { if (event.isTrusted) void locateNode(canvasUrl, nodeId); };
+            element.append(locate);
+          }
+          materials.append(element);
+        }
       }
 
       async function verifyTask(task: ReviewTask) {
+        if (!checkCanvasSession()) return false;
         const original = task.draft;
         if (!original.nodeId) return false;
         const current = await getDraft({ canvasId: original.canvasId ?? null, nodeId: original.nodeId });
@@ -1500,7 +1716,7 @@ export default defineContentScript({
           const captured = await captureImage(image.url);
           if (!captured.dataUrl || await digest(captured.dataUrl) !== image.version) return false;
         }
-        return task.editedPrompt === undefined || task.editedPrompt === original.prompt;
+        return checkCanvasSession() && (task.editedPrompt === undefined || task.editedPrompt === original.prompt);
       }
 
       // Revalidate after slow recall/permission checks, just before a trusted POST.
@@ -1595,7 +1811,7 @@ export default defineContentScript({
         const timeoutMs = IMAGE_REVIEW_TIMEOUT_MS;
         const progress = (message: any) => {
           if (state.tasks.has(task.id) && message?.type === "tapnow:review-progress" && message.clientRequestId === clientRequestId) {
-            task.tab.textContent = `${task.title} · ${message.stage}`;
+            updateTask(task.id, undefined, message.stage);
           }
         };
         browser.runtime.onMessage.addListener(progress);
@@ -1606,7 +1822,7 @@ export default defineContentScript({
               type: "tapnow:llm-review",
               clientRequestId, bindingId, pageStartedAt
             }) as Promise<LlmResponse>).then(async response => {
-              if (response?.ok && !(await verifyTask(task))) {
+              if (response?.ok && state.tasks.has(task.id) && !(await verifyTask(task))) {
                 return { ok: false, stale: true, error: "输入或素材已变化（检测期间有更新），请重新审阅该节点。" };
               }
               return response;
@@ -1669,10 +1885,12 @@ export default defineContentScript({
         closePanel();
         const sequence = ++state.previewSequence;
         const canvas = companionRoute(location.href).canvasId;
+        const canvasUrl = canvasReviewUrl(location.href) || "";
         const { draft } = await getDraft();
         if (sequence !== state.previewSequence || canvas !== companionRoute(location.href).canvasId) return;
         if (currentSelection() && !matchesSelection(draft)) return;
         state.lastDraft = draft;
+        previewCanvasUrl = canvasUrl;
         panel.classList.remove("hidden");
         showPreview();
         detectButton.disabled = !matchesSelection(draft);
@@ -1687,24 +1905,22 @@ export default defineContentScript({
           state.settings.llmIncludeImages &&
           (draft.imageMaterials?.length || 0) > 0
         ) {
-          const preparedDraft = await prepareDraftImages(draft, sequence);
+          const preparedDraft = await prepareDraftImages(draft, () => sequence === state.previewSequence);
           if (
             sequence === state.previewSequence &&
             !panel.classList.contains("hidden")
           ) {
             state.lastDraft = preparedDraft;
-            render(
-              preparedDraft,
-              reviewDraft(preparedDraft, state.settings),
-              null,
-              "",
-              true
-            );
+            const active = body;
+            body = previewBody;
+            try { render(preparedDraft, reviewDraft(preparedDraft, state.settings), null, "", true); }
+            finally { body = active; }
           }
         }
       }
 
       async function detect() {
+        if (!checkCanvasSession()) return;
         const preview = state.lastDraft;
         if (!preview?.nodeId || !matchesSelection(preview)) { closePanel(); return; }
         const pendingDraft = getDraft({ canvasId: preview.canvasId ?? null, nodeId: preview.nodeId });
@@ -1722,15 +1938,17 @@ export default defineContentScript({
         let bindingId: string;
         try {
           const [snapshot, config] = await Promise.all([pendingDraft, loadCompanionSettings(browser.storage)]);
+          if (!checkCanvasSession() || !state.tasks.has(sequence)) return;
           bindingId = config.bindingId;
           draft = snapshot.draft;
           task.saved = snapshot.saved;
           renderTask(sequence, () => render(draft, reviewDraft(draft, taskSettings)));
-          if (prepareImages) draft = await prepareDraftImages(draft);
+          if (prepareImages) draft = await prepareDraftImages(draft, () => state.tasks.has(sequence));
         } catch (error) {
           failTask(error instanceof Error ? error.message : String(error));
           return;
         }
+        if (!checkCanvasSession() || !state.tasks.has(sequence)) return;
         task.draft = draft;
         if (previousReview?.identity !== draftIdentity(draft)) previousReview = null;
         const taskLocal = reviewDraft(draft, taskSettings);
@@ -1748,29 +1966,20 @@ export default defineContentScript({
           return;
         }
         const started = startedDiagnostics();
-        renderTask(sequence, () => render(draft, taskLocal, null, "", prepareImages, false, started));
         const clientRequestId = crypto.randomUUID();
+        started.clientRequestId = clientRequestId;
+        renderTask(sequence, () => render(draft, taskLocal, null, "", prepareImages, false, started));
         const refreshPendingState = () => {
-          if (!state.tasks.has(sequence)) return;
-          renderTask(sequence, () => render(
-            draft,
-            taskLocal,
-            null,
-            "",
-            prepareImages,
-            false,
-            {
-              ...started,
-              clientRequestId,
-              durationMs:
-                Date.now() - new Date(started.startedAt).getTime()
-            }
-          ));
+          const notice = task.container.querySelector(".review-status");
+          if (notice && prepareImages && !draft.imageOverflow && !draft.outputOverflow) {
+            const seconds = Math.floor((Date.now() - Date.parse(started.startedAt)) / 1000);
+            notice.textContent = `正在请求 LLM 审阅，已等待 ${seconds} 秒；请求仍在处理中。`;
+          }
         };
         task.timer = setInterval(refreshPendingState, 1_000);
         try {
           const response = await sendLlmReview(draft, clientRequestId, task, bindingId);
-          if (!state.tasks.has(sequence)) return;
+          if (!checkCanvasSession() || !state.tasks.has(sequence)) return;
           draft = { ...draft };
           if (response?.reviewedImages) draft.imageMaterials = response.reviewedImages;
           if (response?.creativeMemory) draft.creativeMemory = parseCreativeMemory(response.creativeMemory);
@@ -1915,13 +2124,18 @@ export default defineContentScript({
       window.addEventListener("resize", () => {
         const rect = dock.getBoundingClientRect();
         applyLauncherPosition(rect.left, rect.top);
+        if (state.activeTaskId !== null && !panel.classList.contains("hidden")) {
+          state.tasks.get(state.activeTaskId)?.row.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
       }, { signal: lifecycle.signal });
       let lastRoute = "";
       updateRoute = (url = location.href) => {
+        checkCanvasSession();
         const { canvasId: canvas, workspace } = dockRoute(url);
         const route = `${new URL(url).pathname}:${canvas || ""}`;
         if (route !== lastRoute) {
           lastRoute = route;
+          locateRequest?.abort();
           closePanel();
           state.activeField = null;
           state.activeNode = null;
@@ -1934,6 +2148,19 @@ export default defineContentScript({
         }
       };
       updateRoute();
+      if (!workrally) {
+        window.addEventListener("storage", checkCanvasSession, { signal: lifecycle.signal });
+        const url = new URL(location.href);
+        const canvasId = companionRoute(url.href).canvasId;
+        const nodeId = url.searchParams.get(FOCUS_NODE_PARAM);
+        if (canvasId && nodeId && nodeId.length < 200) {
+          void confirmCanvasFocus(canvasId, nodeId, lifecycle.signal, () => innerWidth).then(found => {
+            if (!found && !lifecycle.signal.aborted && location.href === url.href) {
+              reportLocation("未能定位原节点，请确认节点仍在画布上。");
+            }
+          });
+        }
+      }
       detectButton.addEventListener("click", event => { if (event.isTrusted) void detect(); });
 
       if (!workrally) document.addEventListener("focusin", (event) => {
@@ -1965,7 +2192,7 @@ export default defineContentScript({
       const settingsChanged = (changes: Record<string, Browser.storage.StorageChange>, area: string) => {
         const grant = (value: unknown) => (value as { grant?: string } | undefined)?.grant;
         if (area === "local" && (changes.apiKey || grant(changes.runtimeConnection?.oldValue) !== grant(changes.runtimeConnection?.newValue))) {
-          previousReview = null;
+          clearReviews();
           void applySettings();
         } else if (area === "sync") void applySettings();
       };

@@ -29,6 +29,7 @@ jobs:
       - name: Verify ACU extension layouts and interactions
         run: |
           npx playwright install --with-deps chromium
+          node scripts/check-review-switch.mjs --navigation
           node scripts/check-review-switch.mjs
           node scripts/check-acu-ui.mjs
           node scripts/check-backup-flow.mjs
@@ -39,6 +40,7 @@ jobs:
           name: acu-plugin-ui
           path: |
             artifacts/private/acu-ui/*.png
+            artifacts/private/review-navigation/*.png
             artifacts/private/backup-flow/**/*.png
           if-no-files-found: ignore
       - run: node scripts/runtime-channel.mjs --stage "$RUNNER_TEMP/tapnow-runtime-release"

@@ -3,7 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
 
-const extension = path.resolve(process.argv[2] || ".output/companion/chrome-mv3");
+const navigationOnly = process.argv.includes("--navigation");
+const extension = path.resolve(process.argv.slice(2).find(arg => arg !== "--navigation") || ".output/companion/chrome-mv3");
 const manifest = JSON.parse(await fs.readFile(path.join(extension, "manifest.json"), "utf8"));
 const baseline = manifest.version === "0.1.40";
 const origin = "https://app.tapnow.ai";
@@ -16,6 +17,7 @@ const imageUrl = label => media + "/" + label + ".png";
 const capability = { version: 1, team: "GYZ", canWrite: false, model: "gpt-6.3-astra", effort: "high" };
 const context = await chromium.launchPersistentContext("", {
   channel: "chromium", headless: true,
+  viewport: { width: 1360, height: 900 },
   args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",
     "--disable-extensions-except=" + extension, "--load-extension=" + extension]
 });
@@ -23,16 +25,16 @@ context.setDefaultTimeout(10_000);
 
 try {
   const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
-  await worker.evaluate(async () => {
+  await worker.evaluate(async navigationOnly => {
     await chrome.storage.local.set({ apiKey: "fixture-only-no-access", companionTrialDefaultsVersion: 1 });
-    await chrome.storage.sync.set({ llmIncludeImages: true });
+    await chrome.storage.sync.set({ llmIncludeImages: true, ...(navigationOnly ? { llmModel: "fixture-navigation" } : {}) });
     const realSetTimeout = self.setTimeout.bind(self);
     self.modelDeadlines = [];
     self.setTimeout = (callback, ms, ...args) => {
       if (ms >= 250_000) self.modelDeadlines.push(ms);
       return realSetTimeout(callback, ms, ...args);
     };
-  });
+  }, navigationOnly);
   const page = await context.newPage();
   const [red, blue] = await page.evaluate(() => ["red", "blue"].map(color => {
     const canvas = document.createElement("canvas");
@@ -48,7 +50,7 @@ try {
   let changedBytes = false;
   let modelStatus = 200;
   let streamModel = false;
-  let teamReview = true;
+  let teamReview = !navigationOnly;
   function hold(stage) {
     const entered = Promise.withResolvers();
     const leave = Promise.withResolvers();
@@ -67,7 +69,55 @@ try {
       })]);
     } finally { clearTimeout(timer); }
   }
-  const fixture = `<!doctype html><style>main{padding:40px}textarea{width:260px;height:75px}</style>
+  const fixture = navigationOnly ? `<!doctype html><meta charset="utf-8"><style>
+      body{margin:0;background:#181a1b;color:#eee;font:16px system-ui}
+      .react-flow{position:absolute;inset:46px 0 105px;overflow:hidden;background:#202122}
+      .react-flow__viewport{position:absolute;transform:translate(0px,0px)}
+      .react-flow__node{position:absolute;width:190px;height:135px;border:2px solid #565b60;
+        border-radius:12px;display:grid;place-items:center;background:#2b3034}
+      .react-flow__node img{width:76px;height:76px;border-radius:8px}
+      #editor{position:absolute;bottom:12px;left:24px} #viewer{position:absolute;inset:46px 0 105px;background:#212127;z-index:9;padding:28px}
+      textarea{width:260px;height:64px} button{margin:6px} h1{display:inline;font-size:16px}
+    </style><button id="to-b">画布 B</button><button id="focused-view">打开专注视图</button><h1></h1>
+    <main></main><aside data-canvas-instance="${a}" data-canvas-active="false" hidden><div class="react-flow__node" data-id="image-target">Inactive A</div></aside>
+    <script>
+      const root = document.querySelector("main");
+      const label = () => new URL(location.href).searchParams.get("c") === "${b}" ? "B" : "A";
+      const image = name => "${media}/" + name + ".png";
+      function display() {
+        const current = label();
+        root.dataset.canvasInstance = current === "A" ? "${a}" : "${b}";
+        root.dataset.canvasActive = "true";
+        document.querySelector("h1").textContent = "TapNow · 画布 " + current;
+        root.innerHTML = '<div class="react-flow"><div class="react-flow__viewport">' +
+          '<div class="react-flow__node selected" style="left:1700px;top:120px" data-id="image-target">原节点 ' + current + '<img src="' + image(current) + '"></div>' +
+          '<div class="react-flow__node" style="left:2400px;top:160px" data-id="image-ref">参考节点 ' + current + '<img src="' + image(current === "A" ? "B" : "A") + '"></div>' +
+          '<div class="react-flow__node" style="left:3200px;top:110px" data-id="image-expired">失效素材节点 ' + current + '</div>' +
+          '<div class="react-flow__node" style="left:4100px;top:90px" data-id="text-' + current + '">无图文字节点 ' + current + '</div>' +
+          '</div></div><div id="editor" data-node-generation-workbench><div data-generation-input-shell><textarea>Live ' + current + '</textarea></div></div>';
+        focusRoute();
+      }
+      function focusRoute() {
+        const url = new URL(location.href);
+        const id = url.searchParams.get("focus_node");
+        const node = [...root.querySelectorAll(".react-flow__node")].find(el => el.dataset.id === id);
+        if (!node) return;
+        const viewport = root.querySelector(".react-flow__viewport");
+        const x = Math.round(innerWidth / 2 - node.offsetLeft - node.offsetWidth / 2);
+        viewport.style.transform = "translate(" + x + "px, 0px)";
+        url.searchParams.delete("focus_node");
+        history.replaceState(history.state, "", url);
+      }
+      addEventListener("popstate", focusRoute);
+      document.querySelector("#to-b").onclick = () => { history.pushState(null, "", "${pageUrl(b)}"); display(); };
+      document.querySelector("#focused-view").onclick = () => {
+        const viewer = root.appendChild(document.createElement("div"));
+        viewer.id = "viewer";
+        viewer.innerHTML = '<button data-media-editor-leading-action="back">返回画布</button><p>专注视图</p>';
+        viewer.querySelector("button").onclick = () => viewer.remove();
+      };
+      display();
+    </script>` : `<!doctype html><style>main{padding:40px}textarea{width:260px;height:75px}</style>
     <button id="to-b">画布 B</button><main></main><script>
     const main = document.querySelector("main");
     function display(id, label) {
@@ -84,6 +134,7 @@ try {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin === media) {
+      if (url.pathname === "/expired.png") return route.fulfill({ status: 404, body: "expired" });
       await gates.get(url.pathname)?.();
       const base64 = url.pathname === "/A.png" && !changedBytes ? red : blue;
       return route.fulfill({ contentType: "image/png", body: Buffer.from(base64, "base64"),
@@ -116,8 +167,16 @@ try {
       const src = imageUrl(id === a && changedSource ? "changed" : label);
       return route.fulfill({ json: { data: { nodes: [
         { id: "image-target", type: "image", data: { prompt: "Saved " + label, src } },
-        { id: "text-" + label, type: "text", data: { text: "Upstream " + label } }
-      ], connections: [{ id: "edge-" + label, source: "text-" + label, target: "image-target" }] } } });
+        { id: "text-" + label, type: "text", data: { text: "Upstream " + label, title: "无图文字 " + label } },
+        ...(navigationOnly ? [
+          { id: "image-ref", type: "image", data: { title: "有效参考 " + label, src: imageUrl(label === "A" ? "B" : "A") } },
+          { id: "image-expired", type: "image", data: { title: "失效参考 " + label, src: imageUrl("expired") } },
+          { id: "image-ref", type: "image", canvas_id: id === a ? b : a, data: { title: "另一租户", src: imageUrl(label) } }
+        ] : [])
+      ], connections: [
+        { id: "edge-" + label, source: "text-" + label, target: "image-target" },
+        ...(navigationOnly ? ["image-ref", "image-expired"].map(source => ({ id: source, source, target: "image-target" })) : [])
+      ] } } });
     }
     return route.fulfill({ contentType: "text/html; charset=utf-8", body: fixture });
   });
@@ -131,7 +190,7 @@ try {
   async function load() {
     await page.goto(pageUrl(a));
     await open("A");
-    await panel.getByText(/可发送图片 1 项/).waitFor();
+    await panel.getByText(navigationOnly ? /可发送图片 2 项/ : /可发送图片 1 项/).waitFor();
   }
   async function detect() { await panel.getByRole("button", { name: "检测", exact: true }).click(); }
   async function goB() {
@@ -144,6 +203,97 @@ try {
     await visibleTask.getByText(expected, { exact: true }).waitFor();
   }
 
+  if (navigationOnly) {
+    const output = path.resolve("artifacts/private/review-navigation");
+    await fs.mkdir(output, { recursive: true });
+    const activeNode = (tab, id) => tab.locator(`main[data-canvas-active=true] .react-flow__node[data-id="${id}"]`);
+    const onScreen = async node => node.evaluate(element => {
+      const r = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+    await load();
+    assert.equal(await onScreen(activeNode(page, "image-target")), false);
+    const model = hold("model-A");
+    await detect();
+    await reached(model);
+    await page.getByRole("button", { name: "打开专注视图" }).click();
+    await panel.getByRole("button", { name: /定位审阅任务 .*的原节点/ }).click();
+    await page.getByText("已定位原节点。", { exact: true }).waitFor();
+    assert.equal(await page.locator("#viewer").count(), 0);
+    assert.equal(await onScreen(activeNode(page, "image-target")), true);
+    assert.equal(new URL(page.url()).searchParams.has("focus_node"), false);
+    model.release();
+    await show(0, "结果 A");
+    await visibleTask.locator(".materials").scrollIntoViewIfNeeded();
+    const thumbs = visibleTask.locator(".review-image img");
+    await thumbs.first().waitFor();
+    assert.equal(await thumbs.count(), 2);
+    assert.equal(await thumbs.first().getAttribute("src"), "data:image/png;base64," + blue);
+    assert.equal(await thumbs.last().getAttribute("src"), "data:image/png;base64," + red);
+    assert.equal(await visibleTask.getByText(/另一租户/).count(), 0);
+    await visibleTask.getByText(/图片不可用/).waitFor();
+    await page.screenshot({ path: path.join(output, "node-context-and-materials.png") });
+    await visibleTask.getByRole("button", { name: "定位 无图文字 A" }).click();
+    await page.waitForFunction(() => {
+      const r = document.querySelector('[data-id="text-A"]').getBoundingClientRect();
+      return r.x > 0 && r.right < innerWidth;
+    });
+    assert.equal(await onScreen(activeNode(page, "text-A")), true);
+    const expiredCard = visibleTask.locator(".review-material").filter({ hasText: "图片不可用" });
+    await expiredCard.getByRole("button", { name: /原节点/ }).click();
+    assert.equal(await onScreen(activeNode(page, "image-expired")), true);
+
+    await goB();
+    await detect();
+    await show(1, "结果 B");
+    const original = context.waitForEvent("page");
+    await panel.getByRole("button", { name: /定位审阅任务 1.*原节点/ }).click();
+    const destination = await original;
+    await destination.waitForURL(pageUrl(a));
+    assert.equal(await onScreen(activeNode(destination, "image-target")), true);
+    assert.equal(await onScreen(activeNode(page, "image-target")), false);
+    assert.match(await activeNode(destination, "image-target").textContent(), /原节点 A/);
+    assert.match(await activeNode(page, "image-target").textContent(), /原节点 B/);
+    await destination.screenshot({ path: path.join(output, "original-canvas.png") });
+    await destination.close();
+
+    const inFlight = hold("model-B");
+    await detect();
+    await reached(inFlight);
+    await page.setViewportSize({ width: 390, height: 820 });
+    const strip = panel.locator(".review-tabs");
+    assert.equal(await strip.evaluate(el => el.scrollWidth > el.clientWidth), true);
+    await panel.getByText(/关闭在途标签会停止等待/).waitFor();
+    await tabs.nth(2).focus();
+    await page.screenshot({ path: path.join(output, "narrow-running-tabs.png") });
+    await page.keyboard.press("Home");
+    await visibleTask.getByText("结果 A", { exact: true }).waitFor();
+    await page.keyboard.press("ArrowRight");
+    await visibleTask.getByText("结果 B", { exact: true }).waitFor();
+    await panel.getByRole("button", { name: /关闭审阅任务 3/ }).click();
+    inFlight.release();
+    assert.equal(await tabs.count(), 2);
+    await visibleTask.getByText("结果 B", { exact: true }).waitFor();
+    await tabs.nth(1).focus();
+    await page.keyboard.press("Delete");
+    await visibleTask.getByText("结果 A", { exact: true }).waitFor();
+    assert.equal(await tabs.count(), 1);
+    await page.keyboard.press("Delete");
+    assert.equal(await tabs.count(), 0);
+    await panel.getByText("Live B", { exact: true }).waitFor();
+    const preparing = hold("snapshot-B");
+    const priorPosts = bodies.length;
+    await detect();
+    await reached(preparing);
+    await panel.getByRole("button", { name: /关闭审阅任务 4/ }).click();
+    preparing.release();
+    await panel.getByText("Live B", { exact: true }).waitFor();
+    await detect();
+    await tabs.nth(0).getByText("已完成").waitFor();
+    await show(0, "结果 B");
+    assert.equal(bodies.length, priorPosts + 1);
+    console.log(`PASS ${manifest.version}: actual MV3, original canvas and node visibility, focused view exit, duplicate scoped IDs, exact reference/output thumbnails, missing images and keyboard dismissal`);
+  } else {
   await load();
   let snapshot = hold("snapshot-A");
   await detect();
@@ -325,5 +475,6 @@ try {
     const ordinaryDeadlines = (await worker.evaluate(() => self.modelDeadlines)).slice(timersBeforeOrdinary);
     assert.ok(ordinaryDeadlines.some(ms => ms >= 299_000) && ordinaryDeadlines.every(ms => ms <= 300_000));
     console.log("PASS: ordinary review retains the 300-second model budget");
+  }
   }
 } finally { await context.close(); }
