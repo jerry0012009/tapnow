@@ -220,7 +220,7 @@ const finals = changing.requests.filter(call => call.path.endsWith("responses"))
 assert.equal(finals.length, 2);
 const reviewedNodes = finals.map(final => JSON.parse(final.body.input[0].content[0].text));
 assert.deepEqual(new Set(reviewedNodes.map(review => review.node_id)), new Set(["text-original", "text-new"]));
-assert.deepEqual(reviewedNodes.map(review => review.prompt).sort(), ["另一个阶段的检测目标", prompt].sort());
+assert.deepEqual(reviewedNodes.map(review => review.prompt).sort(), ["新节点的目标", prompt].sort());
 assert(finals.every(final => final.body.metadata.acu_tapnow_learn === "prompt_v1"));
 
 let releaseFirst;
