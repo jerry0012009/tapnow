@@ -140,6 +140,29 @@ test("a stale profile needs only a single explicit click and never accepts a leg
   assert(!JSON.stringify(local.data).includes(config().apiKey));
 });
 
+test("saving a model preference explicitly updates the existing Runtime binding", async () => {
+  const local = storage();
+  const updatedGrant = "c".repeat(64);
+  local.data.runtimeConnection = { managed: true, grant, version: "0.1.39", settings: config().settings };
+  const actions: any[] = [];
+  await connectRuntime("companion", {
+    getManifest: () => ({ version: "0.1.39" }),
+    sendNativeMessage: async (_host, message: any) => {
+      actions.push(message);
+      if (message.action === "pair") {
+        assert.equal(message.grant, grant);
+        assert.equal(message.model, "gpt-6.3-astra");
+        return { ok: true, grant: updatedGrant, settings: { ...config().settings, llmModel: "gpt-6.3-astra" } };
+      }
+      assert.equal(message.action, "commit");
+      return { ok: true };
+    }
+  }, local, true, undefined, "gpt-6.3-astra");
+  assert.deepEqual(actions.map(message => message.action), ["pair", "commit"]);
+  assert.equal(local.data.runtimeConnection.settings.llmModel, "gpt-6.3-astra");
+  assert.equal(local.data.runtimeConnection.grant, updatedGrant);
+});
+
 test("managed review never forwards caller credentials, provider host or arbitrary headers",async()=>{
   const messages:any[]=[];
   const {fetchImpl}=runtimeTransport({getManifest:()=>({version:"0.1.36"}),sendNativeMessage:async(_,msg)=>{

@@ -150,9 +150,16 @@ $("save").addEventListener("click", async () => {
       forbiddenTerms: ($("forbiddenTerms") as HTMLTextAreaElement).value.split(/[,，\n]/)
     });
     const apiKey = ($("apiKey") as HTMLInputElement).value.trim();
+    const local = await browser.storage.local.get(["runtimeConnection"]);
+    const managed = local.runtimeConnection?.managed === true && !apiKey;
     await navigator.locks.request("acu-runtime-connection", async () => {
-      await browser.storage.sync.set(next);
+      const { llmModel, ...syncSettings } = next;
+      await browser.storage.sync.set(managed ? syncSettings : next);
       if (apiKey) await browser.storage.local.set({ runtimeConnection: null, runtimePendingReceipt: null, apiKey });
+      else if (managed && llmModel !== local.runtimeConnection.settings?.llmModel) {
+        await browser.storage.local.set({ runtimeDesiredModel: llmModel });
+        await connectRuntime("companion", browser.runtime, browser.storage.local, true, undefined, llmModel);
+      }
     });
     if (apiKey) $<HTMLInputElement>("apiKey").value = "";
     $("status").dataset.state = "success";
