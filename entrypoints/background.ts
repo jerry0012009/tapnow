@@ -8,12 +8,15 @@ import { ASTRA, hasFocusedOutput, hasReviewContent, type ReviewDraft } from "../
 import { fitFeedbackImages, prepareOriginal } from "../utils/review-image";
 import { messageListener } from "../utils/messages";
 import { TAPNOW_INTERNATIONAL_ORIGIN, tapnowOrigin } from "../utils/tapnow-site";
+import { workrallyCanvas } from "../utils/tapnow-route";
 import { prepareVideoMaterials, videoFrameFits } from "../utils/video";
 import { normalizeAcuEndpoint } from "../utils/acu-endpoint";
 import { parseCreativeMemory } from "../utils/creative-memory";
 import { remainingTeamReviewMs } from "../utils/limits";
 
 export default defineBackground(() => {
+  const isReviewSender = (value: string | undefined) => tapnowOrigin(value) || workrallyCanvas(value);
+  const isWorkrallyMedia = (hostname: string) => ["zenvideo.gtimg.com", "zenvideo-pro.gtimg.com"].includes(hostname);
   browser.runtime.onInstalled?.addListener(details => {
     if (details.reason === "install") void browser.tabs.create({ url: browser.runtime.getURL("/connect.html") });
   });
@@ -33,7 +36,7 @@ export default defineBackground(() => {
         const source = new URL(String(message.url || ""));
         if (
           source.protocol !== "https:" || !(
-            tapnowOrigin(source) ||
+            tapnowOrigin(source) || isWorkrallyMedia(source.hostname) ||
             source.hostname.endsWith(".tapnow.media") ||
             source.hostname.endsWith(".tapnow.top")
           )
@@ -139,7 +142,7 @@ export default defineBackground(() => {
       sendNativeMessage: (host: string, body: unknown) => dispatchPinned(() => transport.video.sendNativeMessage(host, body))
     } : browser.runtime;
     const verifyCurrent = async () => {
-      if (!sender.tab?.id || !tapnowOrigin(sender.url) || !message.clientRequestId) throw new Error("无法核对当前选区，未提交。");
+      if (!sender.tab?.id || !isReviewSender(sender.url) || !message.clientRequestId) throw new Error("无法核对当前选区，未提交。");
       await verifyAccount();
       const current = await browser.tabs.sendMessage(sender.tab.id, {
         type: "tapnow:verify-review", clientRequestId: message.clientRequestId
@@ -242,7 +245,7 @@ export default defineBackground(() => {
         reportProgress();
       }
       const binding = reviewId && team?.canWrite ? await accountBinding(reviewId, settings, apiKey) : "";
-      if (sender.tab?.id && tapnowOrigin(sender.url)) await verifyCurrent();
+      if (sender.tab?.id && isReviewSender(sender.url)) await verifyCurrent();
       else await verifyAccount();
       let ticket: ReviewTicket | undefined;
       let feedbackNotice = team && !team.canWrite ? "GYZ 团队经验只读，当前账号无反馈权限。" : accessNotice;

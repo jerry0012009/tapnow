@@ -2,6 +2,14 @@ import { tapnowOrigin } from "./tapnow-site";
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
+export function workrallyCanvas(value?: string): string | null {
+  try {
+    const url = new URL(value || "");
+    if (url.origin !== "https://workrally.qq.com" || url.username || url.password) return null;
+    return /^\/film\/project\/[a-z0-9_-]+\/work\/p\/canvas\/([a-z0-9_-]+)\/?$/i.exec(url.pathname)?.[1] || null;
+  } catch { return null; }
+}
+
 export function companionRoute(value: string): { canvasId: string | null; workspace: boolean } {
   try {
     const url = new URL(value);
