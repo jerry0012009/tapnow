@@ -5,7 +5,7 @@ import { prepareOriginal, type CapturedImage } from "../utils/review-image";
 import acuTheme from "../viewer/acu-theme.css?inline";
 import panelStyle from "../utils/companion-panel.css?inline";
 import { parseCreativeMemory, creativeMemoryMarkup } from "../utils/creative-memory";
-import { companionRoute, canvasReviewUrl } from "../utils/tapnow-route";
+import { companionRoute, canvasReviewUrl, workrallyCanvas } from "../utils/tapnow-route";
 import { confirmCanvasFocus, FOCUS_NODE_PARAM, useCanvasFocus } from "../utils/tapnow-locate";
 import { TAPNOW_MATCHES } from "../utils/tapnow-site";
 import { isVideoMaterial } from "../utils/video";
@@ -138,7 +138,8 @@ export default defineContentScript({
     const workrally = location.origin === "https://workrally.qq.com";
     function dockRoute(url: string) {
       if (!workrally) return companionRoute(url);
-      return { workspace: true, canvasId: null };
+      const canvasId = workrallyCanvas(url);
+      return { workspace: true, canvasId };
     }
     let updateRoute = (_url?: string) => {};
     let disposeMount = () => {};
@@ -241,7 +242,7 @@ export default defineContentScript({
       }, { signal: lifecycle.signal });
       const launcher = shadow.querySelector<HTMLButtonElement>(".launcher")!;
       const dock = shadow.querySelector<HTMLDivElement>(".dock")!;
-      launcher.hidden = workrally;
+      launcher.hidden = false;
       const backupPanel = shadow.querySelector<HTMLButtonElement>(".backup-panel")!;
       backupPanel.onclick = async () => {
         try {
@@ -436,6 +437,21 @@ export default defineContentScript({
         const request = new AbortController();
         locateRequest = request;
         const target = new URL(canvasUrl);
+        if (workrally) {
+          if (target.origin !== location.origin || target.pathname !== location.pathname) {
+            reportLocation("请先打开原 WorkRally 画布，再定位节点。");
+            return;
+          }
+          const node = findNodeById(currentCanvasRoot(), nodeId);
+          if (!node) { reportLocation("未能定位原节点，请确认节点仍在画布上。"); return; }
+          node.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+          node.animate([{ outline: "3px solid #ff9c42", outlineOffset: "4px" }, { outline: "3px solid transparent", outlineOffset: "4px" }],
+            { duration: 2_200, easing: "ease-out" });
+          const rect = node.getBoundingClientRect();
+          reportLocation(node.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+            ? "已定位原节点。" : "节点不在当前视野，请调整画布视口。");
+          return;
+        }
         const canvasId = companionRoute(canvasUrl).canvasId;
         if (!canvasId || target.origin !== location.origin || !nodeId || nodeId.length >= 200) return;
         if (companionRoute(location.href).canvasId !== canvasId) {
@@ -473,7 +489,7 @@ export default defineContentScript({
       }
 
       function currentCanvasRoot(): Element | Document {
-        return canvasRoot(document, companionRoute(location.href).canvasId);
+        return canvasRoot(document, dockRoute(location.href).canvasId);
       }
 
       function currentSelection() {
@@ -486,7 +502,7 @@ export default defineContentScript({
 
       function matchesSelection(draft: ReviewDraft) {
         return Boolean(draft.nodeId && draft.nodeId === currentSelection() &&
-          draft.canvasId === companionRoute(location.href).canvasId);
+          draft.canvasId === dockRoute(location.href).canvasId);
       }
 
       const selectionObserver = new MutationObserver(() => {
@@ -673,6 +689,7 @@ export default defineContentScript({
 
       function sourceImageUrl(value: string): string {
         try {
+          if (workrally && value.startsWith("/")) return new URL(value, location.origin).toString();
           const parsed = new URL(value);
           parsed.searchParams.delete("variant_name");
           return parsed.toString();
@@ -793,7 +810,7 @@ export default defineContentScript({
       }
 
       async function getDraft(target?: ReviewTarget): Promise<{ draft: ReviewDraft; saved: SavedReviewInputs | null; live: boolean }> {
-        const activeCanvas = companionRoute(location.href).canvasId;
+        const activeCanvas = dockRoute(location.href).canvasId;
         const canvasId = target ? target.canvasId : activeCanvas;
         const live = !target || (canvasId === activeCanvas && currentSelection() === target.nodeId);
         const root = live ? currentCanvasRoot() : document.createElement("div");
@@ -850,7 +867,7 @@ export default defineContentScript({
         let apiSnapshotError = "";
         let apiRelationsEndpoint = "";
         let apiRelationsError = "";
-        if (canvasId && nodeId) {
+        if (!workrally && canvasId && nodeId) {
           try {
             const result = await fetchCanvasSnapshot(canvasId);
             apiSnapshot = result.snapshot;
@@ -1399,8 +1416,8 @@ export default defineContentScript({
         try {
           const url = new URL(image.url);
           if (url.protocol !== "https:" || url.username || url.password || url.port) return "";
-          if (url.origin === location.origin && canvasId === companionRoute(location.href).canvasId) return url.href;
-          if (["files.tapnow.media", "files.tapnow.top"].includes(url.hostname)) return url.href;
+          if (url.origin === location.origin && canvasId === dockRoute(location.href).canvasId) return url.href;
+          if (["files.tapnow.media", "files.tapnow.top", "zenvideo.gtimg.com", "zenvideo-pro.gtimg.com"].includes(url.hostname)) return url.href;
         } catch { /* An unavailable source still has a node to locate. */ }
         return "";
       }
@@ -1884,10 +1901,10 @@ export default defineContentScript({
         if (!panel.classList.contains("hidden") && state.lastDraft && matchesSelection(state.lastDraft)) return;
         closePanel();
         const sequence = ++state.previewSequence;
-        const canvas = companionRoute(location.href).canvasId;
-        const canvasUrl = canvasReviewUrl(location.href) || "";
+        const canvas = dockRoute(location.href).canvasId;
+        const canvasUrl = workrally ? new URL(location.pathname, location.origin).href : canvasReviewUrl(location.href) || "";
         const { draft } = await getDraft();
-        if (sequence !== state.previewSequence || canvas !== companionRoute(location.href).canvasId) return;
+        if (sequence !== state.previewSequence || canvas !== dockRoute(location.href).canvasId) return;
         if (currentSelection() && !matchesSelection(draft)) return;
         state.lastDraft = draft;
         previewCanvasUrl = canvasUrl;
@@ -2142,6 +2159,7 @@ export default defineContentScript({
           state.activeNodeId = null;
           state.lastDraft = null;
           state.reviewSequence++;
+          launcher.hidden = workrally && !canvas;
           launcher.disabled = !canvas;
           launcher.title = canvas ? "审阅当前聚焦节点" : "请先进入具体画布";
           host.style.display = workspace ? "" : "none";
@@ -2163,10 +2181,10 @@ export default defineContentScript({
       }
       detectButton.addEventListener("click", event => { if (event.isTrusted) void detect(); });
 
-      if (!workrally) document.addEventListener("focusin", (event) => {
+      document.addEventListener("focusin", (event) => {
         rememberActive(event.target as Element | null);
       }, { capture: true, signal: lifecycle.signal });
-      if (!workrally) document.addEventListener("pointerdown", (event) => {
+      document.addEventListener("pointerdown", (event) => {
         rememberActive(event.target as Element | null);
       }, { capture: true, signal: lifecycle.signal });
       if (!workrally) document.addEventListener("input", event => {
