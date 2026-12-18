@@ -444,7 +444,22 @@ export default defineContentScript({
           }
           const node = findNodeById(currentCanvasRoot(), nodeId);
           if (!node) { reportLocation("未能定位原节点，请确认节点仍在画布上。"); return; }
-          node.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+          const viewport = node.closest(".react-flow")?.querySelector<HTMLElement>(".react-flow__viewport");
+          if (viewport) {
+            const canvas = viewport.closest<HTMLElement>(".react-flow");
+            const canvasRect = canvas?.getBoundingClientRect();
+            const nodeRect = node.getBoundingClientRect();
+            const transform = getComputedStyle(viewport).transform;
+            const currentTransform = transform === "none" ? new DOMMatrixReadOnly() : new DOMMatrixReadOnly(transform);
+            const scale = currentTransform.a || 1;
+            const targetX = (canvasRect?.left ?? 0) + (canvasRect?.width ?? innerWidth) / 2;
+            const targetY = (canvasRect?.top ?? 0) + (canvasRect?.height ?? innerHeight) / 2;
+            const deltaX = targetX - (nodeRect.left + nodeRect.width / 2);
+            const deltaY = targetY - (nodeRect.top + nodeRect.height / 2);
+            viewport.style.transform = `translate(${currentTransform.e + deltaX / scale}px, ${currentTransform.f + deltaY / scale}px) scale(${scale})`;
+          } else {
+            node.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+          }
           node.animate([{ outline: "3px solid #ff9c42", outlineOffset: "4px" }, { outline: "3px solid transparent", outlineOffset: "4px" }],
             { duration: 2_200, easing: "ease-out" });
           const rect = node.getBoundingClientRect();

@@ -44,7 +44,7 @@ async function fixture(t, version) {
   return { file, previous, stage, json };
 }
 
-for (const version of ["0.1.36", "0.1.37", "0.1.38", "0.1.39", "0.1.40", "0.1.41", "0.1.42", "0.1.43"]) {
+for (const version of ["0.1.36", "0.1.37", "0.1.38", "0.1.39", "0.1.40", "0.1.41", "0.1.42", "0.1.43", "0.1.44"]) {
   test(`${version} publishes only Companion and the catalog, with the verified previous Backup`, async t => {
     const { file, stage } = await fixture(t, version);
     const archive = `tapnow-companion-${version}-chrome.zip`;
